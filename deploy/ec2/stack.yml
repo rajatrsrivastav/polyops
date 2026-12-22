@@ -1,0 +1,308 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: PolyOps Mumbai EC2 API, outbound Cloudflare Tunnel, ECR and main-only GitHub releases
+Parameters:
+  GithubSubject:
+    Type: String
+    AllowedPattern: 'repo:rajatrsrivastav(@[0-9]+)?/polyops(@[0-9]+)?:ref:refs/heads/main'
+  SecretArn:
+    Type: String
+    AllowedPattern: 'arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[a-zA-Z0-9/_+=.@-]+'
+  Ami:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+  CreateProvider:
+    Type: String
+    AllowedValues: ['yes', 'no']
+    Default: 'no'
+Conditions:
+  NeedsProvider: !Equals [!Ref CreateProvider, 'yes']
+Resources:
+  Provider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: NeedsProvider
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+  Bootstrap:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireSource
+            Status: Enabled
+            ExpirationInDays: 1
+  Images:
+    Type: AWS::ECR::Repository
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      ImageTagMutability: IMMUTABLE
+      ImageScanningConfiguration: {ScanOnPush: true}
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {"rules":[{"rulePriority":1,"description":"Keep 20 releases","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":20},"action":{"type":"expire"}}]}
+  HostRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: ReadRelease
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub '${Bootstrap.Arn}/source/*'
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref SecretArn
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Effect: Allow
+                Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, ecr:BatchCheckLayerAvailability]
+                Resource: !GetAtt Images.Arn
+  Profile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref HostRole]
+  Network:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.86.0.0/24
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+  Subnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Network
+      CidrBlock: 10.86.0.0/25
+  Gateway:
+    Type: AWS::EC2::InternetGateway
+  Attachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      InternetGatewayId: !Ref Gateway
+      VpcId: !Ref Network
+  Routes:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Network
+  Outbound:
+    Type: AWS::EC2::Route
+    DependsOn: Attachment
+    Properties:
+      RouteTableId: !Ref Routes
+      GatewayId: !Ref Gateway
+      DestinationCidrBlock: 0.0.0.0/0
+  Associate:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref Subnet
+      RouteTableId: !Ref Routes
+  Firewall:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: No inbound ports. Cloudflare Tunnel and SSM connect outbound.
+      VpcId: !Ref Network
+  Settings:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        MetadataOptions:
+          HttpTokens: required
+          HttpPutResponseHopLimit: 1
+  Host:
+    Type: AWS::EC2::Instance
+    DependsOn: [Outbound, Associate]
+    Properties:
+      LaunchTemplate:
+        LaunchTemplateId: !Ref Settings
+        Version: !GetAtt Settings.LatestVersionNumber
+      ImageId: !Ref Ami
+      InstanceType: t3.small
+      IamInstanceProfile: !Ref Profile
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          AssociatePublicIpAddress: true
+          SubnetId: !Ref Subnet
+          GroupSet: [!Ref Firewall]
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: {VolumeType: gp3, VolumeSize: 20, Encrypted: true, DeleteOnTermination: true}
+      Tags:
+        - {Key: Name, Value: !Ref 'AWS::StackName'}
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          set -eu
+          dnf install -y docker
+          systemctl enable --now docker amazon-ssm-agent
+  Release:
+    Type: AWS::SSM::Document
+    Properties:
+      DocumentType: Command
+      UpdateMethod: NewVersion
+      Content:
+        schemaVersion: '2.2'
+        description: Deploy an immutable PolyOps image and restore the previous container on failure
+        parameters:
+          digest:
+            type: String
+            allowedPattern: '^(sha256|source):[a-f0-9]{64}$'
+          revision:
+            type: String
+            allowedPattern: '^[a-f0-9]{40}$'
+        mainSteps:
+          - action: aws:runShellScript
+            name: deploy
+            inputs:
+              timeoutSeconds: '600'
+              runCommand:
+                - !Sub |
+                  #!/bin/bash
+                  set -euo pipefail
+                  exec 9>/run/polyops-release.lock
+                  flock -n 9
+                  export AWS_DEFAULT_REGION='${AWS::Region}'
+                  export DOCKER_CONFIG
+                  DOCKER_CONFIG=$(mktemp -d /run/polyops-ecr.XXXXXX)
+                  trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+                  repo='${Images.RepositoryUri}'
+                  digest='{{ digest }}'
+                  cloud-init status --wait >/dev/null || systemctl is-active --quiet docker
+                  if [[ $digest == source:* ]]; then
+                    hash=$(echo "$digest" | cut -d: -f2)
+                    archive=$(mktemp /tmp/polyops.XXXXXX)
+                    aws s3 cp "s3://${Bootstrap}/source/$hash.tar.gz" "$archive"
+                    echo "$hash  $archive" | sha256sum --check -
+                    image="polyops-demo:$hash"
+                    docker build -t "$image" - < "$archive"
+                    rm -f "$archive"
+                  else
+                    image="$repo@$digest"
+                    aws ecr get-login-password | docker login --username AWS --password-stdin "$(echo "$repo" | cut -d/ -f1)"
+                    docker pull "$image"
+                  fi
+                  export SECRET_ARN='${SecretArn}'
+                  if ! docker container inspect polyops-tunnel >/dev/null 2>&1; then
+                    python3 - <<'PYTUNNEL'
+                  import json, os, subprocess
+                  secret = json.loads(subprocess.check_output([
+                      "aws", "secretsmanager", "get-secret-value", "--secret-id",
+                      os.environ["SECRET_ARN"], "--query", "SecretString", "--output", "text"
+                  ]))
+                  os.environ["TUNNEL_TOKEN"] = secret["TUNNEL_TOKEN"]
+                  os.execvp("docker", ["docker", "run", "-d", "--name", "polyops-tunnel",
+                      "--restart", "unless-stopped", "--network", "host", "--cap-drop=ALL",
+                      "--log-opt", "max-size=10m", "--log-opt", "max-file=3",
+                      "-e", "TUNNEL_TOKEN", "cloudflare/cloudflared:latest", "tunnel", "--no-autoupdate", "run"])
+                  PYTUNNEL
+                  else
+                    docker start polyops-tunnel
+                  fi
+                  export BETTER_AUTH_URL='https://polyops-api.rajatsrivastav.dev' RELEASE_SHA='{{ revision }}'
+                  export PORT=3000 NODE_ENV=production TRUST_PROXY_HOPS=1
+                  run_api() {
+                    python3 - "$image" <<'PY'
+                  import json, os, subprocess, sys
+                  data = json.loads(subprocess.check_output([
+                      "aws", "secretsmanager", "get-secret-value", "--secret-id",
+                      os.environ["SECRET_ARN"], "--query", "SecretString", "--output", "text"
+                  ]))
+                  names = ["NODE_ENV", "PORT", "TRUST_PROXY_HOPS", "RELEASE_SHA", "BETTER_AUTH_URL"]
+                  for key in ["DATABASE_URL", "BETTER_AUTH_SECRET", "CORS_ORIGINS", "GEMINI_API_KEY", "GEMINI_MODEL", "SENTRY_DSN"]:
+                      if data.get(key):
+                          os.environ[key] = data[key]
+                          names.append(key)
+                  args = ["docker", "run", "-d", "--name", "polyops", "--restart", "unless-stopped",
+                          "--log-opt", "max-size=10m", "--log-opt", "max-file=3",
+                          "--cap-drop=ALL", "--security-opt=no-new-privileges", "-p", "127.0.0.1:3000:3000"]
+                  for name in names:
+                      args.extend(["-e", name])
+                  os.execvp("docker", args + [sys.argv[1]])
+                  PY
+                  }
+                  ready() {
+                    for _ in {1..30}; do
+                      if curl -fsS --max-time 3 http://127.0.0.1:3000/ready 2>/dev/null | grep -q '"ok":true'; then return 0; fi
+                      sleep 2
+                    done
+                    return 1
+                  }
+                  if docker container inspect polyops-previous >/dev/null 2>&1; then
+                    echo "Previous deployment interrupted. Inspect containers before proceeding."
+                    exit 1
+                  fi
+                  if docker container inspect polyops >/dev/null 2>&1; then
+                    docker stop -t 15 polyops
+                    docker rename polyops polyops-previous || { docker start polyops; exit 1; }
+                  fi
+                  if run_api && ready; then
+                    if docker container inspect polyops-previous >/dev/null 2>&1; then
+                      old=$(docker inspect polyops-previous | python3 -c 'import json,sys;print(json.load(sys.stdin)[0]["Image"])')
+                      docker rm polyops-previous
+                      docker image rm "$old" || echo "Previous image still referenced"
+                    fi
+                  else
+                    if docker container inspect polyops >/dev/null 2>&1; then docker rm -f polyops; fi
+                    if docker container inspect polyops-previous >/dev/null 2>&1; then
+                      docker rename polyops-previous polyops
+                      docker start polyops
+                      ready
+                    fi
+                    exit 1
+                  fi
+  Publisher:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If [NeedsProvider, !Ref Provider, !Sub 'arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com']
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub:
+                  - !Ref GithubSubject
+                  - repo:rajatrsrivastav/polyops:ref:refs/heads/main
+      Policies:
+        - PolicyName: PublishPolyOps
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [ecr:GetAuthorizationToken, ssm:GetCommandInvocation]
+                Resource: '*'
+              - Effect: Allow
+                Action: [ecr:BatchGetImage, ecr:BatchCheckLayerAvailability, ecr:InitiateLayerUpload, ecr:UploadLayerPart, ecr:CompleteLayerUpload, ecr:PutImage, ecr:DescribeImages]
+                Resource: !GetAtt Images.Arn
+              - Effect: Allow
+                Action: ssm:SendCommand
+                Resource:
+                  - !Sub 'arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Host}'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:document/${Release}'
+Outputs:
+  Bucket: {Value: !Ref Bootstrap}
+  ApiUrl: {Value: 'https://polyops-api.rajatsrivastav.dev'}
+  PublisherArn: {Value: !GetAtt Publisher.Arn}
+  Repository: {Value: !GetAtt Images.RepositoryUri}
+  Instance: {Value: !Ref Host}
+  Document: {Value: !Ref Release}

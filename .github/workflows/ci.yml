@@ -7,7 +7,7 @@ permissions:
   contents: read
 concurrency:
   group: checks-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   packages:
     runs-on: ubuntu-latest
@@ -35,6 +35,8 @@ jobs:
         run: npm run build
       - if: matrix.package == 'mobile'
         run: npx expo export --platform android
+      - if: matrix.package == 'mobile'
+        run: npx expo export --platform ios --output-dir dist-ios
   docker:
     runs-on: ubuntu-latest
     steps:
@@ -55,3 +57,31 @@ jobs:
             --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory \
             --env GIT_CONFIG_VALUE_0=/repo ghcr.io/gitleaks/gitleaks:v8.30.1 \
             git --redact --log-opts=HEAD .
+  deploy-ec2:
+    needs: [packages, docker, secrets]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.repository == 'rajatrsrivastav/polyops' && vars.POLYOPS_EC2_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: polyops-mumbai-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@v6.3.3
+        with:
+          role-to-assume: ${{ vars.POLYOPS_AWS_ROLE }}
+          aws-region: ap-south-1
+      - name: Publish image and deploy through Systems Manager
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EC2_INSTANCE: ${{ vars.POLYOPS_INSTANCE }}
+          ECR_URI: ${{ vars.POLYOPS_ECR }}
+          SSM_DOCUMENT: ${{ vars.POLYOPS_DOCUMENT }}
+        run: bash deploy/ec2/release.sh
