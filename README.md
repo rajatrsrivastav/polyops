@@ -1,213 +1,134 @@
 # PolyOps
 
-PolyOps helps a factory team answer a question before accepting an order: how many units of this grade are still available to promise? Receiving a delivery adds stock, accepting a buyer order reserves it, and cancellation returns it. The owner taking orders and the staff packing them see the same ledger on their phones.
+PolyOps is a mobile-first factory operations app. Owners manage materials, buyer orders, reports, and weekly briefs. Staff receive stock, pack orders, and record dispatch. Both roles use the same Express REST API. Available stock drops when an order reserves material, and the movement ledger records each change.
 
-For example, receiving ten units and reserving three leaves seven available for the next buyer. The movement history explains how that balance changed.
+[Factory walkthrough](docs/demo.md) · [API contract](docs/api-contract.md) · [Android preview APK](https://github.com/rajatrsrivastav/polyops/releases/tag/android-preview-be1b1c9)
 
-Demo factory: **Sahyadri Polymer Works · Pune**.
-
-## Stack
-
-`mobile/` uses Expo SDK 58, React Native and Expo Router. `server/` uses Express 5, TypeScript, Postgres, Better Auth and Zod. The previous Vite dashboard in `web/` is paused.
+## Architecture
 
 ```mermaid
 flowchart LR
-  App["PolyOps Expo app"] -->|bearer token| API["Express REST API"]
-  Auth["better-auth"] -->|email + password| API
-  API -->|shop-scoped transactions| PG[("Neon Postgres")]
-  API -->|aggregate JSON only| Gemini["Gemini"]
-  API -->|sanitized errors, optional| Sentry["Sentry"]
+  Mobile["Expo / React Native"] -->|"HTTPS REST + bearer session"| API["Express API"]
+  Web["React / Vite admin"] -->|"HTTPS REST + bearer session"| API
+  API --> Auth["Better Auth session lookup"]
+  Auth --> PG["PostgreSQL on Neon"]
+  Auth --> Guard["Shop membership / role checks"]
+  Guard --> Validate["Zod request validation"]
+  Validate --> Services["Orders, receipts, catalog, reports"]
+  Services -->|"Parameterized pg queries / transactions"| PG
+  Validate --> Brief["Owner weekly brief"]
+  Brief -->|"Aggregates and ai_briefs cache"| PG
+  Brief -->|"Optional aggregate-only request"| Gemini["Gemini"]
 ```
 
-## What is implemented
+Versions below come from the package lockfiles. The server uses strict TypeScript and targets Node 22.
 
-- Email/password authentication via better-auth, mobile bearer sessions, role-based access and shop isolation.
-- Strict Zod validation, typed errors, exact-origin CORS, Helmet, safe structured logging (pino) and rate limits.
-- Product search, pagination, soft archive and inventory movement ledger.
-- Atomic multi-item orders with server-side pricing, merged duplicate items and optional idempotency keys.
-- Conditional status transitions; cancellation returns stock in a single transaction.
-- Integer-paise analytics with IST day boundaries, zero-filled periods and cancelled sales excluded.
-- Weekly Gemini brief: aggregate data only, output/number checks, generation lease, weekly cache, quota, timeout and template fallback.
-- Factory admin screens in Expo for catalog, buyer orders, inventory, dispatch, reports and the weekly brief. Staff have a separate set of actions in the same app.
-- Stock and order quantities are whole units. Structured lots, weight tracking and production yield are outside the current inventory contract.
-- Demo seeding, admin scripts, Docker image, CI workflow and migration scripts.
-
-## Layout
-
-```
-├── server/          Express 5 API (Node 22, TypeScript strict, pg, better-auth)
-│   ├── src/
-│   │   ├── db/          pool, schema, store
-│   │   ├── lib/         auth, logger, appError, time, monitoring
-│   │   ├── middleware/  auth, requireRole, validate, errorHandler
-│   │   ├── routes/      HTTP-only route handlers
-│   │   └── services/    business logic (products, orders, stock, dashboard, ai)
-│   ├── scripts/         seed, admin, migrations, load tests
-│   └── tests/           Jest + Supertest + PGlite
-├── web/             Paused Vite dashboard
-├── mobile/          Factory app (Expo SDK 58 + Expo Router)
-│   └── src/
-│       ├── app/         sign-in, factory desk, admin, stock and dispatch
-│       ├── features/    mobile admin controls and data
-│       ├── components/  shared UI
-│       └── lib/         API client, session and packing logic
-└── docs/            PRD, architecture, API contract, data model, ADRs, runbook
-```
-
-## Prerequisites
-
-- **Node.js** ≥ 22.12 (within the Node 22 line)
-- **npm**
-- A **Postgres** database (Neon recommended, or any Postgres ≥ 15)
-
-## Local setup
-
-### 1. Install dependencies
-
-```sh
-npm install --prefix server
-npm install --prefix mobile
-```
-
-### 2. Configure environment
-
-Copy `.env.example` to `.env` and fill in the required values:
-
-| Variable | Required | Example |
-|---|---|---|
-| `DATABASE_URL` | ✅ | `postgresql://user:pass@host/polyops?sslmode=verify-full` |
-| `BETTER_AUTH_SECRET` | ✅ | Generate: `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"` |
-| `BETTER_AUTH_URL` | ✅ | `http://localhost:3000` |
-| `CORS_ORIGINS` | ✅ | `http://localhost:5173` (comma-separated exact origins, no trailing slash) |
-| `EXPO_PUBLIC_API_URL` | Optional override | `https://polyops-api.rajatsrivastav.dev` |
-| `GEMINI_API_KEY` | Optional | Your Gemini API key (without it, the weekly brief uses a template fallback) |
-| `GEMINI_MODEL` | Optional | e.g. `gemini-2.0-flash` |
-| `SENTRY_DSN` | Optional | Sentry project DSN |
-| `LOG_LEVEL` | Optional | `info` (default), `debug`, `trace`, etc. |
-| `PORT` | Optional | `3000` (default) |
-| `TRUST_PROXY_HOPS` | Optional | `0` (default); set for reverse proxies |
-
-Do not commit `.env` or any file containing secrets.
-
-### 3. Run the database schema
-
-The schema is applied automatically on server startup (`ensureSchema`). No manual migration step is needed for first run.
-
-### 4. Seed demo data
-
-Use a fresh, disposable local Postgres database named `polyops_demo`. Point the API and seed at the same database. The quick command requires a loopback host, a URL without query parameters, and a database with no other tenants. Do not use a forwarded production port. Set these password variables privately to at least eight characters each.
-
-| Demo login | Password variable |
+| Area | Implementation |
 |---|---|
-| owner@polyops.example | `DEMO_OWNER_PASSWORD` |
-| packer-one@polyops.example | `DEMO_STAFF_ONE_PASSWORD` |
-| packer-two@polyops.example | `DEMO_STAFF_TWO_PASSWORD` |
+| Mobile | Expo **58.0.26**, React Native **0.88.1**, React **19.3.0**, Expo Router **58.0.32**, TanStack Query **5.108.1**, AsyncStorage **2.2.0**. Desk and Dispatch use `FlatList` with memoized order rows. |
+| Server | Express **5.3.0**, Zod **4.6.7**, `pg` **8.23.1**, Better Auth **1.7.26**, Google Gen AI SDK **1.52.0**. |
+| Web | React **19.3.1** and Vite **7.3.8** admin client. The web uses the same API. |
+| Release | GitHub Actions checks server and mobile, exports both mobile bundles, builds the API image, and scans Git history for secrets. Enabled pushes to `main` assume an AWS role via OIDC, publish an image to ECR, and release it to EC2 through Systems Manager. The obsolete Render blueprint was removed. [Release runbook](deploy/ec2/README.md) |
 
-```sh
-npm run demo:seed
+### Request and data flow
+
+- **Mobile.** `mobile/src/app/` holds the sign-in route, protected Staff stack, and nested Owner routes. `features/` and `components/` provide workflow UI. `lib/` handles the HTTPS API, bearer storage and query state. Pull-to-refresh and invalidation reload server data after writes.
+- **Auth.** Email/password sign-in uses Better Auth with sign-up disabled. Mobile stores the returned session token in AsyncStorage and sends it as an authorization bearer, with Fetch credentials omitted. The server resolves a Better Auth session via `getSession`, then loads the linked app user, role and shop from PostgreSQL. Client-supplied roles and shop IDs do not grant access.
+- **Server.** `server/src/app.ts` configures logging, CORS, Helmet and rate limiting. Auth requests are delegated to Better Auth. Business routes in `routes/` run session verification, route-specific role checks and Zod body/query/param parsing before invoking `services/`. `db/` owns the connection pool, schema and typed SQL access. Values bind to positional parameters. Startup applies the schema. Separate operator scripts handle index maintenance and guarded legacy demo branding.
+- **Roles.** Both roles can read their shop’s catalog, order details and movements, receive stock, pack and ship eligible orders. Owners also manage materials and orders, cancel or deliver eligible orders, and view reports and briefs. Staff catalog and order responses omit prices and buyer phones. Staff order lists default to today’s pending and packed orders in India time.
+
+| PostgreSQL tables | Responsibility |
+|---|---|
+| `shops`, `users` | Tenant and app membership linked to the auth identity |
+| `products`, `orders`, `inventory_movements`, `counters` | Material catalog and available stock, order line and status history snapshots, stock ledger, and per-shop order numbering |
+| `ai_briefs` | Saved source aggregates, brief output, provider and generation lease, unique per shop and week |
+| `user`, `session`, `account`, `verification` | Better Auth persistence |
+
+### Order lifecycle
+
+```mermaid
+stateDiagram-v2
+  [*] --> pending
+  pending --> packed
+  packed --> shipped
+  shipped --> delivered
+  pending --> cancelled
+  packed --> cancelled
+  delivered --> [*]
+  cancelled --> [*]
 ```
 
-This creates eight materials and fourteen synthetic orders ending today in Kolkata, including a pending and a packed order. The full `npm run seed` uses 60 days and accepts a `DEMO_SEED_END_DATE` override.
+Owners can perform all listed transitions. Staff can perform only `pending → packed` and `packed → shipped`. The update matches the shop, order ID and previously read status in SQL. An invalid or lost concurrent transition returns `409 ILLEGAL_TRANSITION`. Mobile reads the order after a `409` and accepts the retry as successful only if the stored status matches the target. Cancellation restores reserved stock within the same transaction. Packing, shipping and delivery leave the reservation balance alone.
 
-**Destructive replacement** requires `npm run demo:seed -- --replace-demo`. It erases the existing `polyops-demo` shop’s demo memberships, seeded sessions, catalog, orders, movements, counter and briefs. Only use this on disposable data. A failed seed can leave an incomplete fixture.
+### Engineering decisions
 
-For an older demo, preserve the database and review `server/scripts/migrations/002DemoBrand.ts` before planning a migration. It changes only the guarded legacy demo slug and matching demo email addresses in a transaction. It requires explicit `CONFIRM_DEMO_MIGRATION=polyops-demo`, keeps existing identity IDs and does not run on startup. Preserve the original demo UID overrides if you later choose to rebuild that fixture. Use the previous accounts until the migration is applied.
+- **PostgreSQL for write invariants.** An order, its stock reservation and movement rows commit together. Conditional stock updates prevent overselling under concurrent writes, and server-side prices are integer paise. Partial unique indexes enforce per-shop receipt and order retry keys. Reusing a key with different content returns `409`.
+- **Consistency on writes, responsiveness on reads.** TanStack Query can display cached readings on weak Wi-Fi, but stock and order state change only after the server accepts a request. The app has no persistent offline write queue. Receipt and order retry keys are held by the mounted form, so a restart can lose an ambiguous request’s key.
+- **On-demand weekly brief.** An Owner POST takes a seven-India-calendar-day snapshot from the dashboard. Source inputs are order count, units, non-cancelled order value, top materials and current low stock. Gemini receives aggregates without customer records. Zod validates the returned JSON and a numeric grounding check rejects unsupported figures. Missing configuration, timeout, or invalid output produces a deterministic template.
+- **Brief cache.** A PostgreSQL row is keyed by shop and IST Monday. A short lease coordinates generation and competing requests can receive `409 BRIEF_GENERATING`. A completed Gemini brief is reused for that cache week. An Owner can POST to regenerate a template. The returned generation timestamp marks a snapshot, while the Reports view queries current totals.
 
-### 5. Start development servers
+## Key API endpoints
 
-Run each in a **separate terminal**:
+Owner and Staff refer to authenticated, provisioned shop members. Business requests can also return `401` for an invalid session, `403` for missing access, or `429` for rate limiting.
+
+| Method | Path | Access | Purpose and key codes |
+|---|---|---|---|
+| GET | `/health` | Public | Process liveness, `200` |
+| GET | `/ready` | Public | Database readiness, `200` or `503` |
+| POST | `/api/auth/sign-in/email` | Public | Better Auth email/password sign-in, `200` or `401` for invalid credentials |
+| POST | `/api/auth/sign-out` | Session | End the Better Auth session |
+| GET | `/api/me` | Both | Role and shop profile, `200` |
+| GET | `/api/products` | Both | Search active grades or filter low stock, `200` |
+| POST | `/api/products` | Owner | Add material, `201`, duplicate SKU `409` |
+| PATCH | `/api/products/:id` | Owner | Edit grade, price or threshold, `200`, `404`, `409` |
+| DELETE | `/api/products/:id` | Owner | Archive material, `204` or `404` |
+| GET | `/api/products/:id/movements` | Both | Read stock ledger, `200` or `404` |
+| POST | `/api/products/:id/movements` | Both | Record or safely replay a receipt, `201` or `409` |
+| GET | `/api/orders` | Both | Search and filter orders, `200` |
+| POST | `/api/orders` | Owner | Create pending order and reserve stock, `201` or `409` |
+| GET | `/api/orders/:id` | Both | Read a role-filtered order, `200` or `404` |
+| PATCH | `/api/orders/:id/status` | Both | Apply an allowed transition, `200`, `403`, `404` or `409` |
+| GET | `/api/dashboard` | Owner | Roll up seven or thirty India calendar days, `200` |
+| POST | `/api/ai/weekly-brief` | Owner | Prepare or retrieve the brief, `200`, `409` or `429` |
+
+Invalid business input returns `400`. Lists paginate with `page` and `limit`, with a maximum page size of 50. The app-level rate limiter exempts both probes. The [API contract](docs/api-contract.md) still lists `429` for liveness.
+
+## Local setup and demo
+
+Use Node 22. From the repository root:
 
 ```sh
-# API server → http://localhost:3000
-npm run dev:server
-
-# Mobile (Expo) → Expo DevTools
-npm run dev:mobile
+npm ci --prefix server
+npm ci --prefix mobile
+# Optional web client
+npm ci --prefix web
 ```
 
-## PolyOps on a phone
+Use [`.env.example`](.env.example) as the configuration reference. Set private server values in the server environment. The local server development command loads the root environment file.
 
-The app defaults to `https://polyops-api.rajatsrivastav.dev`. Before an authorized hosted walkthrough, check both health and database readiness. Use a trusted HTTPS origin for an isolated local API rehearsal. A phone connecting to Metro on the LAN should use the Mac’s LAN address. Local seed data stays in the local database. [Factory walkthrough](docs/demo.md)
+| Scope | Variable names |
+|---|---|
+| Required server | `DATABASE_URL`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `CORS_ORIGINS` |
+| Optional server | `NODE_ENV`, `PORT`, `TRUST_PROXY_HOPS`, `LOG_LEVEL`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `SENTRY_DSN`, `RELEASE_SHA` |
+| Mobile | `EXPO_PUBLIC_API_URL` overrides the built-in hosted HTTPS origin. Supply a trusted HTTPS API origin for local rehearsals. |
+| Web | `VITE_API_URL` for sign-in and API requests. Optional monitoring uses `VITE_SENTRY_DSN` and `VITE_RELEASE_SHA`. |
+| Local demo seed | `DATABASE_URL`, `DEMO_OWNER_PASSWORD`, `DEMO_STAFF_ONE_PASSWORD`, `DEMO_STAFF_TWO_PASSWORD`. Optional identity overrides are `DEMO_OWNER_UID`, `DEMO_STAFF_ONE_UID`, `DEMO_STAFF_TWO_UID`. The full seed accepts `DEMO_SEED_END_DATE`. |
+
+For local development, start the API with `npm run dev:server`. For mobile, provide `EXPO_PUBLIC_API_URL` in the shell when targeting a specific API, then start Metro from `mobile/`:
 
 ```sh
-cd mobile
 EXPO_NO_DOTENV=1 node ./node_modules/expo/bin/cli start --go --lan
 ```
 
-Scan the QR code with the Expo Go app (SDK 58 compatible build).
+A phone on the same network can scan Metro’s QR code. The phone also needs to reach the configured HTTPS API. For web, supply `VITE_API_URL` and run `npm --prefix web run dev`.
 
-## Android submission and reviewer demo
+For a disposable local rehearsal, export the seed variables privately and run `npm run demo:seed`. The helper accepts a dedicated loopback database named `polyops_demo`, refuses another tenant, and produces a quick synthetic fixture ending today in IST. Replacing an existing demo requires `--replace-demo`. The helper prints account emails and password variable names. Check `/health` and `/ready` before sign-in. [Step-by-step walkthrough](docs/demo.md)
 
-The installable Android deliverable is a signed APK. The preview profile in `mobile/eas.json` requests this format. The installed app includes its JavaScript bundle. Reviewers can open it without Expo Go, Metro or the developer's laptop when the API is hosted independently.
+## Verification and limits
 
-1. Verify the existing EC2 API over HTTPS using both `/health` and `/ready`. Use the verified API origin in the preview build. [EC2 deployment guide](deploy/ec2/README.md)
-2. Set `EXPO_PUBLIC_API_URL` to that same origin in the EAS **preview** environment before building. This public address is compiled into the APK. The database URL, auth secret and demo passwords belong outside the mobile build.
-3. From `mobile/`, use an authenticated Expo account with access to the linked project and run `npx eas-cli build --platform android --profile preview`. Download the finished APK. Use the APK for the executable upload and the shareable build URL for the build-link field. Verify the link from a signed-out browser.
-4. Install the downloaded APK on Android and use mobile data to run the [factory walkthrough](docs/demo.md). Give reviewers access to the synthetic demo factory and share sign-in credentials privately. Keep the API and database available throughout evaluation.
+- Run `npm run check` for server and mobile checks. Server tests use Jest, Supertest, and in-process PGlite. Gemini tests mock the provider. Mobile tests exercise session restoration, route resolution, retry behavior and screen state with local fixtures.
+- Expo exports verify bundling. Native keyboard, connectivity and deployment behavior need testing on the demo device. The linked APK is an Android preview artifact.
+- Running the local seed does not populate EC2’s database. The EC2 release can restore the prior container on a local readiness failure. Database schema rollback is manual.
+- Mobile browsing and submissions need API connectivity. Cached order and inventory views can lag writes by another device.
 
-For a presenter-led demo, an HTTPS ngrok tunnel to the local **API port** also works if the laptop, API and tunnel stay running. The APK must point to that tunnel's origin. An Expo development tunnel only serves the development bundle. If the embedded API origin changes, build a new APK.
-
-**Submission links:** [repository](https://github.com/rajatrsrivastav/polyops) · [AI session history](https://github.com/rajatrsrivastav/polyops/tree/main/docs/ai-sessions) · [Expo APK guide](https://docs.expo.dev/build-reference/apk/).
-
-## Verification
-
-```sh
-# Server: lint, typecheck, tests
-npm --prefix server run check
-
-# Mobile: lint, typecheck, tests
-npm --prefix mobile run check
-
-# Both packages from the root:
-npm run check
-```
-
-Server tests run against PGlite (in-process Postgres). Bearer verification and Gemini are mocked. Tests do not call any external service. Key test cases: concurrent reservations, stock rollback, cancellation races, role restrictions, cross-shop isolation, IST aggregation and AI fallback/cache guards.
-
-## Build for production
-
-```sh
-npm --prefix server run build
-(cd mobile && npx expo export --platform android)
-```
-
-## Docker
-
-```sh
-docker compose --profile api up --build
-```
-
-The API Dockerfile uses a multi-stage build (`node:22-slim`), runs as a non-root user, and includes a healthcheck on `/health`.
-
-## Admin scripts
-
-```sh
-cd server
-npm run admin:create-shop     # provision a new shop
-npm run admin:delete-shop     # remove a shop
-```
-
-## Deployment
-
-- **API**: GitHub Actions builds the server Docker image and releases it to EC2 through Systems Manager. Cloudflare Tunnel serves the HTTPS origin. [Deployment guide](deploy/ec2/README.md)
-- **Mobile**: Build with EAS (`npx eas-cli@latest build --platform android --profile preview`).
-- **Postgres**: Use Neon (or any managed Postgres). Production requires the indexes from `server/scripts/migrations/`.
-
-See [the runbook](docs/runbook.md) for operational details. Complete [privacy](docs/privacy.md), backups and the launch checklist before using real customer data.
-
-## Documentation
-
-The requirements and operating guides below describe the factory workflows. Dated session records preserve their original context.
-
-- [PRD](docs/prd.md) — product requirements
-- [Architecture](docs/architecture.md) — system design
-- [API Contract](docs/api-contract.md) — REST endpoint reference
-- [Data Model](docs/data-model.md) — Postgres schema
-- [ADRs](docs/adr/) — architecture decision records
-- [Implementation Status](docs/implementation-status.md) — what is verified
-- [Runbook](docs/runbook.md) — deployment and operations
-- [Privacy](docs/privacy.md) — data handling
-
-## How I used AI
-
-Codex authored this implementation, including sections originally reserved for hand-writing, after Rajat explicitly authorized that change. The [session log](docs/ai-sessions/2026-11-19-d01-packbay-build.md) records observed failures, checks, assumptions and review tasks. [ADRs](docs/adr/) capture implementation choices for human review.
+Codex authored the implementation with Rajat’s explicit authorization. [Session history](docs/ai-sessions/2026-11-19-d01-packbay-build.md)
