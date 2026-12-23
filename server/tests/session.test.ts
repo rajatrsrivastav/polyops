@@ -59,9 +59,9 @@ describe('Better Auth bearer sessions', () => {
 describe('demo owner password recovery', () => {
   test('rotates the seeded owner credential and revokes its existing bearer session', async () => {
     const { resetDemoOwner } = await import('../scripts/admin/resetDemoOwner');
-    const email = 'owner@millet.example';
+    const email = 'owner@polyops.example';
     const { shopId } = await provision(email, 'synthetic-before', true);
-    await query("UPDATE shops SET slug = 'millet-co' WHERE id = $1", [shopId]);
+    await query("UPDATE shops SET slug = 'polyops-demo' WHERE id = $1", [shopId]);
     const signed = await signIn(email, 'synthetic-before');
     expect(signed.status).toBe(200);
     const token = String(signed.headers['set-auth-token'] || signed.body.token);
@@ -73,10 +73,37 @@ describe('demo owner password recovery', () => {
 
   test('refuses to change an owner in a non-demo shop with the same slug', async () => {
     const { resetDemoOwner } = await import('../scripts/admin/resetDemoOwner');
-    const email = 'owner@millet.example';
+    const email = 'owner@polyops.example';
     const { shopId } = await provision(email, 'synthetic-before', true);
-    await query("UPDATE shops SET slug = 'millet-co', is_demo = FALSE WHERE id = $1", [shopId]);
+    await query("UPDATE shops SET slug = 'polyops-demo', is_demo = FALSE WHERE id = $1", [shopId]);
     await expect(resetDemoOwner('synthetic-after')).rejects.toThrow('demo owner was not found');
     expect((await signIn(email, 'synthetic-before')).status).toBe(200);
   });
+});
+
+test('AC46: forward demo migration preserves account identity, credentials and active sessions', async () => {
+  const { migrateDemoBrand } = await import('../scripts/migrations/002DemoBrand');
+  const password = crypto.randomUUID();
+  const email = 'owner@millet.example';
+  const { shopId, authUserId } = await provision(email, password, true);
+  await query("UPDATE shops SET slug = 'millet-co' WHERE id = $1", [shopId]);
+  const signed = await signIn(email, password);
+  const token = signed.headers['set-auth-token'] || signed.body.token;
+  expect(await migrateDemoBrand()).toBe(true);
+  expect(await migrateDemoBrand()).toBe(false);
+  expect((await Shop.findBySlug('polyops-demo'))?.id).toBe(shopId);
+  expect((await User.findByAuthUserId(authUserId))?.email).toBe('owner@polyops.example');
+  expect((await signIn('owner@polyops.example', password)).status).toBe(200);
+  expect((await request(app).get('/api/me').set('Authorization', `Bearer ${token}`)).body.shopId).toBe(shopId);
+});
+
+test('AC47: a conflicting demo slug rolls back login changes', async () => {
+  const { migrateDemoBrand } = await import('../scripts/migrations/002DemoBrand');
+  const email = 'owner@millet.example';
+  const { shopId, authUserId } = await provision(email, crypto.randomUUID(), true);
+  await query("UPDATE shops SET slug = 'millet-co' WHERE id = $1", [shopId]);
+  await Shop.create({ name: 'Other factory', slug: 'polyops-demo' });
+  await expect(migrateDemoBrand()).rejects.toThrow();
+  expect((await User.findByAuthUserId(authUserId))?.email).toBe(email);
+  expect((await Shop.findBySlug('millet-co'))?.id).toBe(shopId);
 });

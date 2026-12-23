@@ -17,3 +17,11 @@ export function formatDateTime(value: string) {
   const date = new Date(value);
   return Number.isFinite(date.getTime()) ? dateTime.format(date) : 'Date unavailable';
 }
+
+const calendarDate = new Intl.DateTimeFormat('en-IN', {
+  day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata',
+});
+export function formatDay(day: string) {
+  const date = new Date(day + 'T00:00:00+05:30');
+  return Number.isFinite(date.getTime()) ? calendarDate.format(date) : 'Date unavailable';
+}

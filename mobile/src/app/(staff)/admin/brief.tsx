@@ -1,7 +1,8 @@
+import { formatDateTime } from '../../../features/desk/orderDisplay';
 import { Text, View } from 'react-native';
 import { useMutation } from '@tanstack/react-query';
 import { api } from '../../../lib/api';
-import { Button, ErrorNotice, PageIntro, Screen, colors, styles } from '../../../components/ui';
+import { Button, Loading, ErrorNotice, PageIntro, Screen, colors, styles } from '../../../components/ui';
 import { money, type Brief } from '../../../features/admin/data';
 
 export default function WeeklyBrief() {
@@ -10,17 +11,18 @@ export default function WeeklyBrief() {
   });
   const brief = mutation.data;
   return (
-    <Screen footer={!brief ? (
-      <Button title={mutation.isPending ? 'Preparing brief…' : 'Prepare weekly brief'} disabled={mutation.isPending} onPress={() => mutation.mutate()} />
+    <Screen footer={!brief || brief.provider === 'template' ? (
+      <Button title={mutation.isPending ? 'Preparing brief…' : brief ? 'Regenerate brief' : 'Prepare weekly brief'} disabled={mutation.isPending} onPress={() => mutation.mutate()} />
     ) : undefined}>
       <PageIntro title="Weekly brief" description="A summary based on aggregate orders and stock." />
       <ErrorNotice error={mutation.error} />
-      {brief ? (
+      {mutation.isPending ? <Loading /> : brief ? (
         <>
           <View style={[styles.card, { borderLeftWidth: 3, borderLeftColor: colors.accent }]}>
             <Text style={styles.chip}>{brief.provider === 'gemini' ? 'AI assisted' : 'Template summary'}{brief.cached ? ' · Saved' : ''}</Text>
             <Text style={[styles.heading, { color: colors.ink }]}>{brief.headline}</Text>
-            <Text style={[styles.caption, { color: colors.muted }]}>Week beginning {brief.week}</Text>
+            <Text style={[styles.caption, { color: colors.muted }]}>Seven-day snapshot as of generation</Text>
+            {brief.generatedAt && <Text style={styles.caption}>Generated {formatDateTime(brief.generatedAt)} IST</Text>}
           </View>
           <View style={styles.card}>
             <Text accessibilityRole="header" style={styles.title}>Highlights</Text>
@@ -39,7 +41,7 @@ export default function WeeklyBrief() {
       ) : (
         <View style={styles.card}>
           <Text style={styles.title}>Order and stock summary</Text>
-          <Text style={styles.sub}>See this week’s highlights, items to review, and the source figures behind the brief.</Text>
+          <Text style={styles.sub}>Review highlights and source figures from the last seven India calendar days.</Text>
         </View>
       )}
     </Screen>

@@ -1,6 +1,6 @@
 import { View } from 'react-native';
 import { FactoryDock } from '../../features/desk/FactoryDock';
-import { Redirect, Stack } from 'expo-router';
+import { Stack } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { api, type FactoryProfile } from '../../lib/api';
 import { signOut, useSession } from '../../lib/session';
@@ -18,7 +18,7 @@ export default function StaffLayout() {
         <Loading />
       </Screen>
     );
-  if (!session.user) return <Redirect href="/" />;
+  if (!session.user) return null;
   if (me.isPending || me.error)
     return (
       <Screen>
@@ -48,7 +48,7 @@ export default function StaffLayout() {
           headerShadowVisible: false,
         }}
       >
-        <Stack.Screen name="index" options={{ headerShown: false }} />
+        <Stack.Screen name="index" options={{ title: 'Desk', headerShown: false }} />
         <Stack.Screen name="orders/[id]" options={{ title: 'Dispatch details' }} />
         <Stack.Screen name="receive" options={{ title: 'Material stock' }} />
         <Stack.Screen name="dispatch" options={{ title: 'Buyer dispatch' }} />

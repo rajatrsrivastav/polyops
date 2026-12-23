@@ -4,7 +4,7 @@ import { createLogger } from '../../src/lib/logger';
 import { hashSecret } from '../../src/services/identity';
 
 const logger = createLogger();
-const demoEmail = 'owner@millet.example';
+const demoEmail = 'owner@polyops.example';
 class RecoveryError extends Error {}
 
 export async function resetDemoOwner(password: string) {
@@ -17,7 +17,7 @@ export async function resetDemoOwner(password: string) {
       `SELECT u.auth_user_id FROM users u
        JOIN shops s ON s.id = u.shop_id
        JOIN "user" a ON a.id = u.auth_user_id
-       WHERE s.slug = 'millet-co' AND s.is_demo = TRUE AND u.role = 'owner'
+       WHERE s.slug = 'polyops-demo' AND s.is_demo = TRUE AND u.role = 'owner'
          AND u.email = $1 AND a.email = $1
        FOR UPDATE OF s, u, a`,
       [demoEmail],

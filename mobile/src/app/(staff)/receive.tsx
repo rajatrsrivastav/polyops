@@ -1,12 +1,13 @@
-import { useRef, useState } from 'react';
-import { Text, View } from 'react-native';
+import { useMemo, useRef, useState } from 'react';
+import { Keyboard, Pressable, Text, View } from 'react-native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { router } from 'expo-router';
+import { router, Stack } from 'expo-router';
 import { randomUUID } from 'expo-crypto';
 import { api, type Page, type StaffProduct, type StockMovement } from '../../lib/api';
 import { deliveryRequest } from '../../lib/packing.mjs';
-import { Screen, Button, ErrorNotice, Loading, PageIntro, styles } from '../../components/ui';
-import { InventorySearch, MaterialRow, Pager } from '../../components/inventory';
+import { Screen, Button, ErrorNotice, Loading, PageIntro, colors, styles } from '../../components/ui';
+import { SearchBox, MaterialRow, Pager } from '../../components/inventory';
+import { DeskIcon } from '../../features/desk/DeskIcon';
 import { Field } from '../../features/admin/Controls';
 export default function Receive() {
   const [search, setSearch] = useState('');
@@ -18,6 +19,7 @@ export default function Receive() {
   const [note, setNote] = useState('');
   const [saved, setSaved] = useState(false);
   const retry = useRef<{ fingerprint: string; key: string } | null>(null);
+  const submitting = useRef(false);
   const client = useQueryClient();
   const query = useQuery({
     queryKey: ['products', q, page, lowStock],
@@ -33,6 +35,7 @@ export default function Receive() {
         key: request.key,
       });
     },
+    onSettled: () => { submitting.current = false; },
     onSuccess: async (movement) => {
       setProduct((current) => current && { ...current, stock: movement.balanceAfter });
       setSaved(true);
@@ -46,47 +49,99 @@ export default function Receive() {
       ]);
     },
   });
+  const isReceipt = Boolean(product);
+  const { isPending, reset } = mutation;
+  const header = useMemo(() => isReceipt ? {
+    title: 'Stock receipt',
+    headerBackVisible: false,
+    gestureEnabled: false,
+    headerLeft: () => (
+      <Pressable accessibilityRole="button" accessibilityLabel="Back to Stock"
+        accessibilityState={{ disabled: isPending }} disabled={isPending}
+        style={{ minWidth: 44, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 4 }}
+        onPress={() => {
+          if (submitting.current) return;
+          Keyboard.dismiss();
+          setProduct(null);
+          setQty('');
+          setNote('');
+          setSaved(false);
+          reset();
+        }}>
+        <View style={{ transform: [{ rotate: '180deg' }] }}>
+          <DeskIcon name="chevron" color={colors.accent} size={16} />
+        </View>
+        <Text style={[styles.label, { marginBottom: 0, color: colors.accent }]}>Stock</Text>
+      </Pressable>
+    ),
+  } : {
+    title: 'Material stock',
+    headerBackVisible: undefined,
+    gestureEnabled: undefined,
+    headerLeft: undefined,
+  }, [isReceipt, isPending, reset]);
   const valid = /^\d{1,5}$/.test(qty) && Number(qty) > 0;
   if (product) {
     return (
-      <Screen key="receipt" footer={<Button title={mutation.isPending ? 'Recording receipt…' : 'Record receipt'} disabled={!valid || mutation.isPending} onPress={() => mutation.mutate()} />}>
-        <PageIntro title="Stock receipt" description="Record an inbound delivery against this material." />
+      <Screen key="receipt" footer={<>
+        <ErrorNotice error={mutation.error} />
+        {saved ? <Text accessibilityRole="alert" style={styles.chip}>Receipt recorded</Text> : (
+          !valid && <Text style={styles.caption}>Enter 1–99,999 whole units to record this receipt.</Text>
+        )}
+        <Button title={isPending ? 'Recording receipt…' : 'Record receipt'} disabled={!valid || isPending} onPress={() => {
+          if (!valid || submitting.current) return;
+          Keyboard.dismiss();
+          submitting.current = true;
+          mutation.mutate();
+        }} />
+      </>}>
+        <Stack.Screen options={header} />
         <View style={styles.card}>
-          <Text style={styles.eyebrow}>{product.sku}</Text>
-          <Text style={styles.title}>{product.name}</Text>
+          <Text accessibilityRole="header" style={styles.title}>{product.name}</Text>
+          <Text style={styles.caption}>{product.sku}</Text>
           <Text style={styles.chip}>{product.stock} units available</Text>
           <Button title="View stock movements" secondary disabled={mutation.isPending} onPress={() => {
             router.push({ pathname: '/movements/[id]', params: { id: product._id, name: product.name } });
           }} />
         </View>
         <View style={styles.card}>
-          <Field label="Units received" value={qty} onChangeText={(value) => { setQty(value); setSaved(false); }} keyboardType="number-pad" editable={!mutation.isPending} maxLength={5} />
+          <Field label="Units received" accessibilityHint="Enter a whole number from 1 to 99,999."
+            value={qty} onChangeText={(value) => { setQty(value); setSaved(false); }} keyboardType="number-pad" editable={!isPending} maxLength={5} />
           <Field label="Supplier, lot or weigh slip reference" placeholder="Optional reference" value={note} onChangeText={setNote} editable={!mutation.isPending} maxLength={200} />
-          <ErrorNotice error={mutation.error} />
-          {saved && <Text accessibilityRole="alert" style={styles.chip}>Receipt recorded</Text>}
         </View>
-        <Button title="Back to material stock" secondary disabled={mutation.isPending} onPress={() => {
-          setProduct(null);
-          setQty('');
-          setNote('');
-          setSaved(false);
-          mutation.reset();
-        }} />
       </Screen>
     );
   }
   return (
-    <Screen key="stock">
+    <Screen key="stock" refresh={query}>
+      <Stack.Screen options={header} />
       <PageIntro title="Material stock" description="Select a grade to receive stock or review its movements." />
-      <InventorySearch value={search} change={setSearch} submit={() => { setQ(search.trim()); setPage(1); }} />
+      <SearchBox value={search} change={setSearch} submit={() => { setQ(search.trim()); setPage(1); }}
+        clear={() => { setSearch(''); setQ(''); setPage(1); }} />
       <View style={styles.row}>
-        <Text style={styles.caption}>{query.data ? `${query.data.total} materials` : 'Inventory'}</Text>
-        <Button title={lowStock ? 'Low stock only' : 'Show low stock'} secondary={!lowStock} onPress={() => { setLowStock(!lowStock); setPage(1); }} />
+        <View style={styles.pair}>
+          {query.data && <Text accessibilityLiveRegion="polite" style={styles.caption}>
+            {query.data.total} {query.data.total === 1 ? 'material' : 'materials'}
+          </Text>}
+        </View>
+        <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: lowStock }}
+          accessibilityLabel="Low stock only" onPress={() => { setLowStock(!lowStock); setPage(1); }}
+          style={[styles.button, !lowStock && styles.secondary]}>
+          <Text style={[styles.buttonText, !lowStock && styles.secondaryText]}>
+            {lowStock ? '✓ Low stock only' : 'Low stock only'}
+          </Text>
+        </Pressable>
       </View>
       <ErrorNotice error={query.error} />
       {query.isPending && <Loading />}
       {query.error && <Button title="Retry materials" onPress={() => { void query.refetch(); }} />}
-      {query.data?.items.length === 0 && <Text style={styles.sub}>No matching materials.</Text>}
+      {!query.error && query.data?.total === 0 && (
+        <Text style={styles.sub}>{lowStock
+          ? q ? 'No low-stock materials match your search. Clear search or turn off Low stock only.'
+            : 'No materials are at or below their stock threshold. Turn off Low stock only to see all materials.'
+          : q ? 'No materials match your search. Try another grade or SKU.'
+            : 'No active materials. Ask an administrator to add a grade.'}</Text>
+      )}
       {query.data?.items.map((item) => (
         <MaterialRow key={item._id} item={item} action="Open stock for" select={() => setProduct(item)} />
       ))}

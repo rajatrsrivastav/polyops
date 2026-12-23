@@ -1,6 +1,5 @@
 import { useRef, useState, type ComponentRef } from 'react';
 import { Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Redirect } from 'expo-router';
 import { configured, signIn, useSession } from '../lib/session';
 import { colors, ErrorNotice, Loading, Screen } from '../components/ui';
 
@@ -16,7 +15,7 @@ export default function Login() {
   const [error, setError] = useState<Error | null>(null);
 
   if (session.loading) return <Screen top><Loading /></Screen>;
-  if (session.user) return <Redirect href="/(staff)" />;
+  if (session.user) return null;
   const disabled = !configured || busy || !email.trim() || !password;
 
   async function login() {
@@ -54,7 +53,7 @@ export default function Login() {
           <Text style={s.lede}>Sign in to receive material, check stock and dispatch buyer orders.</Text>
         </View>
 
-        {!configured && <Text accessibilityRole="alert" style={s.notice}>The factory API address is missing. Check the mobile setup guide.</Text>}
+        {!configured && <Text accessibilityRole="alert" style={s.notice}>Set a valid HTTPS factory API address. Check the mobile setup guide.</Text>}
 
         <View style={s.form}>
           <View style={s.field}>
@@ -87,7 +86,7 @@ export default function Login() {
               </Pressable>
             </View>
           </View>
-          <ErrorNotice error={error} />
+          <ErrorNotice error={error ?? (busy ? null : session.restoreError ?? null)} />
           <Pressable accessibilityRole="button" accessibilityLabel="Sign in" disabled={disabled}
             accessibilityState={{ disabled, busy }} onPress={() => { void login(); }}
             style={({ pressed }) => [s.submit, disabled && s.inactive, pressed && s.pressed]}>

@@ -15,6 +15,7 @@ export type Brief = {
   bullets: string[];
   risks: string[];
   provider: 'gemini' | 'template';
+  generatedAt?: string;
   cached: boolean;
   week: string;
   source: Totals;
@@ -45,11 +46,17 @@ export function useMaterials() {
     query,
     page,
     search,
+    q,
     setSearch,
     setPage,
     submit() {
       setPage(1);
       setQuery(search.trim());
+    },
+    clearSearch() {
+      setSearch('');
+      setQuery('');
+      setPage(1);
     },
   };
 }

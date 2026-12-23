@@ -1,6 +1,6 @@
 export const colors = {
   ink: '#24211F',
-  muted: '#675F58',
+  muted: '#595149',
   paper: '#F9F6F0',
   surface: '#FFFDFA',
   line: '#DAD3C9',

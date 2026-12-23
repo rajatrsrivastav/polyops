@@ -4,19 +4,27 @@ import { money } from '../features/admin/data';
 import type { StaffProduct } from '../lib/api';
 import { Button, colors, styles } from './ui';
 
-export function InventorySearch({ value, change, submit }: {
+export function SearchBox({ value, change, submit, clear, kind = 'materials' }: {
   value: string; change: (value: string) => void; submit: () => void;
+  clear?: () => void; kind?: 'materials' | 'orders';
 }) {
+  const fields = kind === 'orders' ? 'Buyer or order code' : 'Material grade or SKU';
+  const label = kind === 'orders' ? 'Search by buyer or order code' : 'Search by material grade or SKU';
   function search() {
     submit();
     Keyboard.dismiss();
   }
   return (
     <View style={s.search}>
-      <TextInput accessibilityLabel="Search by material grade or SKU" placeholder="Material grade or SKU"
+      <TextInput accessibilityLabel={label} placeholder={fields}
         placeholderTextColor={colors.muted} style={s.input} value={value} onChangeText={change}
-        maxLength={100} returnKeyType="search" onSubmitEditing={search} />
-      <Pressable accessibilityRole="button" accessibilityLabel="Search materials" style={s.searchButton} onPress={search}>
+        maxLength={100} autoCorrect={false} returnKeyType="search" onSubmitEditing={search} />
+      {clear && value.length > 0 && (
+        <Pressable accessibilityRole="button" accessibilityLabel="Clear search" style={s.searchButton} onPress={clear}>
+          <DeskIcon name="close" color={colors.muted} size={20} />
+        </Pressable>
+      )}
+      <Pressable accessibilityRole="button" accessibilityLabel={`Search ${kind}`} style={s.searchButton} onPress={search}>
         <DeskIcon name="search" color={colors.accent} size={20} />
       </Pressable>
     </View>
@@ -26,8 +34,9 @@ export function InventorySearch({ value, change, submit }: {
 export function MaterialRow({ item, pricePaise, action, select, disabled }: {
   item: StaffProduct; pricePaise?: number; action: string; select: () => void; disabled?: boolean;
 }) {
+  const priceLabel = pricePaise === undefined ? '' : `, ${money(pricePaise)} per unit`;
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={`${action} ${item.name}, ${item.sku}, ${item.stock} units available`}
+    <Pressable accessibilityRole="button" accessibilityLabel={`${action} ${item.name}, ${item.sku}, ${item.stock} units available${priceLabel}`}
       accessibilityState={{ disabled }} disabled={disabled} onPress={select}
       style={({ pressed }) => [styles.card, s.material, (pressed || disabled) && styles.disabled]}>
       <View style={s.icon}><DeskIcon name="stock" color={colors.accent} /></View>

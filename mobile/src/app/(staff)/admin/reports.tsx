@@ -1,3 +1,4 @@
+import { formatDay } from '../../../features/desk/orderDisplay';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
@@ -19,7 +20,7 @@ export default function Reports() {
   const data = query.data;
   const peak = Math.max(1, ...(data?.salesByDay.map((row) => row.revenuePaise) ?? []));
   return (
-    <Screen>
+    <Screen refresh={query}>
       <PageIntro title="Operations reports" description="Track order activity and material demand." />
       <View style={s.segment}>
         {periods.map(({ value, label }) => (
@@ -52,7 +53,7 @@ export default function Reports() {
               {data.salesByDay.map((day) => (
                 <View key={day.day} style={s.daily}>
                   <View style={styles.row}>
-                    <Text style={styles.caption}>{day.day} · {day.orderCount} orders</Text>
+                    <Text style={styles.caption}>{formatDay(day.day)} · {day.orderCount} orders</Text>
                     <Text style={styles.title}>{money(day.revenuePaise)}</Text>
                   </View>
                   <View style={s.track} accessible={false}>
@@ -65,7 +66,7 @@ export default function Reports() {
             <>
               <View style={styles.card}>
                 <Text accessibilityRole="header" style={styles.title}>Low stock</Text>
-                {!data.lowStock.length && <Text style={styles.sub}>No materials below their stock threshold.</Text>}
+                {!data.lowStock.length && <Text style={styles.sub}>No materials are at or below their stock threshold.</Text>}
                 {data.lowStock.map((item) => (
                   <View key={item._id} style={styles.row}>
                     <View style={styles.pair}><Text style={styles.title}>{item.name}</Text><Text style={styles.caption}>{item.sku}</Text></View>

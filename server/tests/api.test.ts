@@ -2,11 +2,13 @@ import { ensureSchema } from '../src/db/schema';
 import { query } from '../src/db/pool';
 import { markTestDatabaseClosed, reconnectTestDatabase } from './setup';
 import request from 'supertest';
+import { GoogleGenAI } from '@google/genai';
 import { createApp } from '../src/app';
-import { InventoryMovement, Order, Product, Shop, User } from '../src/models';
+import { AiBrief, InventoryMovement, Order, Product, Shop, User } from '../src/models';
 import { readConfig } from '../src/config';
 import { verifyBearerToken } from '../src/lib/session';
 jest.mock('../src/lib/session', () => ({ verifyBearerToken: jest.fn() }));
+jest.mock('@google/genai', () => ({ GoogleGenAI: jest.fn() }));
 const verify = jest.mocked(verifyBearerToken);
 const app = createApp({
   corsOrigins: ['http://localhost:5173'],
@@ -17,7 +19,7 @@ const app = createApp({
 let shopId: string;
 let productId: string;
 async function fixtures(stock = 3) {
-  const shop = await Shop.create({ name: 'PolyOps Demo Works', slug: 'millet-co', isDemo: true });
+  const shop = await Shop.create({ name: 'PolyOps Demo Works', slug: 'polyops-demo', isDemo: true });
   shopId = shop.id;
   await User.createMany([
     { authUserId: 'owner-uid', shopId, role: 'owner', email: 'owner@example.test' },
@@ -93,7 +95,7 @@ describe('API foundation', () => {
     }
     expect(() =>
       readConfig({
-        DATABASE_URL: 'postgres://local/packbay',
+        DATABASE_URL: 'postgres://local/polyops',
         BETTER_AUTH_SECRET: 'synthetic-test-secret-value-32chars',
         BETTER_AUTH_URL: 'http://localhost:3000',
         CORS_ORIGINS: '*',
@@ -160,7 +162,7 @@ describe('Authentication and shop isolation', () => {
     ).toBe(404);
     const otherOrder = await Order.create({
       shopId: otherShop.id,
-      code: 'MC-0001',
+      code: 'PO-0001',
       items: [],
       channel: 'other',
       customerName: 'Demo',
@@ -408,4 +410,173 @@ test('existing order sources survive the upgrade and factory buyer orders accept
       .send({ ...payload(), channel }).expect(201);
     expect(order.body.channel).toBe(channel);
   }
+});
+
+test('AC43: legacy order codes display and search with the PO prefix without rewriting data', async () => {
+  await fixtures();
+  const old = await Order.create({
+    shopId, code: 'MC-0123', items: [], channel: 'other', customerName: 'Fixture',
+    customerPhone: payload().customerPhone, subtotalPaise: 0,
+  });
+  for (const q of ['PO-0123', old.code]) {
+    const list = await request(app).get('/api/orders').query({ q }).set(auth());
+    expect(list.body.items[0]).toMatchObject({ _id: old.id, code: 'PO-0123' });
+  }
+  expect((await Order.findById(old.id))?.code).toBe(old.code);
+});
+
+describe('Staff authorization', () => {
+  test('AC60: Staff cannot call any Owner-only route or change stored data through it', async () => {
+    await fixtures();
+    const before = await Product.findById(productId);
+    const staff = auth('staff');
+    const endpoints = [
+      ['create material', request(app).post('/api/products').set(staff)
+        .send({ name: 'Demo material', sku: 'DEMO-NEW', pricePaise: 12000 })],
+      ['edit material', request(app).patch(`/api/products/${productId}`).set(staff)
+        .send({ name: 'Renamed demo material' })],
+      ['archive material', request(app).delete(`/api/products/${productId}`).set(staff)],
+      ['create order', request(app).post('/api/orders').set(staff).send(payload())],
+      ['view reports', request(app).get('/api/dashboard').query({ range: '7d' }).set(staff)],
+      ['prepare brief', request(app).post('/api/ai/weekly-brief').set(staff).send({})],
+    ] as const;
+
+    for (const [label, call] of endpoints) {
+      const response = await call;
+      expect({ label, status: response.status, code: response.body.error?.code }).toEqual({
+        label, status: 403, code: 'FORBIDDEN',
+      });
+    }
+    expect((await request(app).get('/api/products').set(auth()).expect(200)).body.total).toBe(1);
+    expect(await Product.findById(productId)).toEqual(before);
+    expect(await Order.count()).toBe(0);
+    expect(await InventoryMovement.count()).toBe(0);
+    expect(await AiBrief.count()).toBe(0);
+    expect(GoogleGenAI).not.toHaveBeenCalled();
+  });
+
+  test('AC61: Staff can read scoped operations data, receive stock, pack and ship', async () => {
+    await fixtures();
+    const staff = auth('staff');
+    const me = await request(app).get('/api/me').set(staff).expect(200);
+    expect(me.body).toMatchObject({ shopId, role: 'staff' });
+    const catalog = await request(app).get('/api/products').set(staff).expect(200);
+    expect(catalog.body.items).toHaveLength(1);
+    expect(catalog.body.items[0]).toMatchObject({ _id: productId, stock: 3 });
+    expect(catalog.body.items[0]).not.toHaveProperty('pricePaise');
+
+    const movements = `/api/products/${productId}/movements`;
+    const receipt = await request(app).post(movements).set(staff).send({ qty: 2 }).expect(201);
+    expect(receipt.body).toMatchObject({ type: 'receive', qty: 2, balanceAfter: 5 });
+    const ledger = await request(app).get(movements).set(staff).expect(200);
+    expect(ledger.body.items).toHaveLength(1);
+    expect(ledger.body.items[0]).toMatchObject({ _id: receipt.body._id, type: 'receive' });
+
+    const created = await request(app).post('/api/orders').set(auth()).send(payload()).expect(201);
+    const id = created.body._id;
+    const path = `/api/orders/${id}`;
+    const listing = await request(app).get('/api/orders').set(staff).expect(200);
+    expect(listing.body.items).toHaveLength(1);
+    const detail = await request(app).get(path).set(staff).expect(200);
+    const cancel = await request(app).patch(`${path}/status`).set(staff).send({ to: 'cancelled' }).expect(403);
+    expect(cancel.body.error.code).toBe('FORBIDDEN');
+
+    const packed = await request(app).patch(`${path}/status`).set(staff).send({ to: 'packed' }).expect(200);
+    expect(packed.body.status).toBe('packed');
+    expect((await request(app).get('/api/orders').query({ status: 'packed' })
+      .set(staff).expect(200)).body.items).toEqual([packed.body]);
+    const shipped = await request(app).patch(`${path}/status`).set(staff).send({ to: 'shipped' }).expect(200);
+    expect(shipped.body.status).toBe('shipped');
+    const deliver = await request(app).patch(`${path}/status`).set(staff).send({ to: 'delivered' }).expect(403);
+    expect(deliver.body.error.code).toBe('FORBIDDEN');
+
+    for (const order of [listing.body.items[0], detail.body, packed.body, shipped.body]) {
+      expect(order).toMatchObject({ _id: id, items: [{ productId, qty: 1 }] });
+      expect(order).not.toHaveProperty('customerPhone');
+      expect(order).not.toHaveProperty('subtotalPaise');
+      expect(order.items[0]).not.toHaveProperty('unitPricePaise');
+    }
+    const stored = await Order.findInShop(id, shopId);
+    expect(stored?.status).toBe('shipped');
+    expect(stored?.statusHistory.map(({ status }) => status)).toEqual(['pending', 'packed', 'shipped']);
+    expect((await Product.findById(productId))?.stock).toBe(4);
+    expect(await InventoryMovement.count({ productId, type: 'restock' })).toBe(0);
+  });
+
+  test('AC62: Staff cannot access another shop’s orders or stock ledger', async () => {
+    await fixtures();
+    const otherShop = await Shop.create({ name: 'Other demo shop', slug: 'other-demo-shop' });
+    const otherProduct = await Product.create({
+      shopId: otherShop.id, name: 'Other demo grade', sku: 'OTHER-DEMO', pricePaise: 15000, stock: 8,
+    });
+    const otherOrder = await Order.create({
+      shopId: otherShop.id, code: 'PO-0001', items: [], channel: 'other',
+      customerName: 'Synthetic buyer', customerPhone: payload().customerPhone, subtotalPaise: 0,
+    });
+    const staff = auth('staff');
+    const productResponse = await request(app).get('/api/products').set(staff).expect(200);
+    expect(productResponse.body.items).toMatchObject([{ _id: productId }]);
+    const orderResponse = await request(app).get('/api/orders').set(staff).expect(200);
+    expect(orderResponse.body.items).toEqual([]);
+
+    const movements = `/api/products/${otherProduct.id}/movements`;
+    const order = `/api/orders/${otherOrder.id}`;
+    for (const call of [
+      request(app).get(movements).set(staff),
+      request(app).get(order).set(staff),
+      request(app).patch(`${order}/status`).set(staff).send({ to: 'packed' }),
+    ]) {
+      const response = await call.expect(404);
+      expect(response.body.error.code).toBe('NOT_FOUND');
+    }
+    const receipt = await request(app).post(movements).set(staff).send({ qty: 2 }).expect(409);
+    expect(receipt.body.error.code).toBe('PRODUCT_UNAVAILABLE');
+    expect((await Product.findById(otherProduct.id))?.stock).toBe(8);
+    expect((await Order.findInShop(otherOrder.id, otherShop.id))?.status).toBe('pending');
+    expect(await InventoryMovement.count()).toBe(0);
+  });
+});
+
+test('AC66: retry after discarding a successful Staff receipt response adds stock only once', async () => {
+  await fixtures();
+  const path = `/api/products/${productId}/movements`;
+  const key = 'd3d3d3d3-1234-4234-8234-d3d3d3d3d3d3';
+  const submit = () => request(app).post(path).set(auth('staff'))
+    .set('Idempotency-Key', key).send({ qty: 2, note: 'Synthetic receipt' }).expect(201);
+
+  // Commit the request, then discard its response as a client would on connection loss.
+  await submit();
+  const firstLedger = await request(app).get(path).set(auth('staff')).expect(200);
+  expect(firstLedger.body.total).toBe(1);
+  expect(firstLedger.body.items[0]).toMatchObject({ type: 'receive', qty: 2, balanceAfter: 5 });
+
+  const retry = await submit();
+  expect(retry.body).toEqual(firstLedger.body.items[0]);
+  const ledger = await request(app).get(path).set(auth('staff')).expect(200);
+  expect(ledger.body.total).toBe(1);
+  expect((await Product.findById(productId))?.stock).toBe(5);
+});
+
+test('AC67: Staff low-stock search returns active in-shop material at or below its threshold', async () => {
+  await fixtures(2);
+  const below = await Product.create({
+    shopId, name: 'HDPE Blue Regrind', sku: 'HDPE-02', stock: 1, lowStockThreshold: 2, pricePaise: 14000,
+  });
+  await Product.create({
+    shopId, name: 'HDPE Natural Regrind', sku: 'HDPE-03', stock: 3, lowStockThreshold: 2, pricePaise: 14000,
+  });
+  const archived = await Product.create({
+    shopId, name: 'HDPE Archived', sku: 'HDPE-04', stock: 0, lowStockThreshold: 2, pricePaise: 14000,
+  });
+  await request(app).delete(`/api/products/${archived.id}`).set(auth()).expect(204);
+  const otherShop = await Shop.create({ name: 'Other demo shop', slug: 'other-demo-shop' });
+  await Product.create({
+    shopId: otherShop.id, name: 'HDPE Other', sku: 'HDPE-05', stock: 0, lowStockThreshold: 2, pricePaise: 14000,
+  });
+  const result = await request(app).get('/api/products').set(auth('staff'))
+    .query({ lowStock: true, q: 'hdpe' }).expect(200);
+
+  expect(result.body.total).toBe(2);
+  expect(result.body.items.map(({ _id }: { _id: string }) => _id).sort()).toEqual([productId, below.id].sort());
+  for (const item of result.body.items) expect(item).not.toHaveProperty('pricePaise');
 });

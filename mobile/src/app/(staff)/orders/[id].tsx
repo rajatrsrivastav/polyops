@@ -1,3 +1,4 @@
+import { reconcileStatus } from '../../../lib/bearerFetch';
 import { useState } from 'react';
 import { Alert, Text, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
@@ -9,7 +10,7 @@ import { money } from '../../../features/admin/data';
 import { formatDateTime, orderStatus } from '../../../features/desk/orderDisplay';
 import { OrderSummary } from '../../../features/desk/OrderSummary';
 export default function OrderDetail() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, created } = useLocalSearchParams<{ id: string; created?: string }>();
   const client = useQueryClient();
   const [preview, setPreview] = useState(false);
   const query = useQuery({
@@ -17,10 +18,14 @@ export default function OrderDetail() {
     queryFn: () => api<StaffOrder>(`/orders/${id}`),
   });
   const mutation = useMutation({
-    mutationFn: (to: string) => api(`/orders/${id}/status`, { method: 'PATCH', body: { to } }),
-    onSuccess: async (_, to) => {
-      await Promise.all([
-        client.invalidateQueries({ queryKey: ['orders'] }),
+    mutationFn: (to: string) => reconcileStatus(to,
+      () => api<StaffOrder>(`/orders/${id}/status`, { method: 'PATCH', body: { to } }),
+      () => api<StaffOrder>(`/orders/${id}`),
+    ),
+    onSuccess: async (updated, to) => {
+      client.setQueryData(['orders', id], updated);
+      void Promise.all([
+        client.invalidateQueries({ queryKey: ['orders'], predicate: ({ queryKey }) => queryKey[1] !== id }),
         client.invalidateQueries({ queryKey: ['dashboard'] }),
         ...(to === 'cancelled' ? [
           client.invalidateQueries({ queryKey: ['products'] }),
@@ -51,6 +56,11 @@ export default function OrderDetail() {
       {query.error && <Button title="Retry" onPress={() => { void query.refetch(); }} />}
       {order && status && (
         <>
+          {mutation.isSuccess && mutation.variables === order.status ? (
+            <Text accessibilityRole="alert" style={styles.chip}>{`Order ${status.label.toLowerCase()}`}</Text>
+          ) : created === '1' && mutation.isIdle && order.status === 'pending' ? (
+            <Text accessibilityRole="alert" style={styles.chip}>Order created · Stock reserved</Text>
+          ) : null}
           <PageIntro title={order.code} description={formatDateTime(order.createdAt)} />
           <View style={[styles.card, { borderLeftWidth: 3, borderLeftColor: colors.accent }]}>
             <View style={styles.row}>

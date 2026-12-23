@@ -4,10 +4,10 @@ Factory administrators and dispatch staff use PolyOps to track materials, reserv
 
 ## Run locally
 
-1. From the repo root run `npm run dev:server`.
-2. Set `EXPO_PUBLIC_API_URL` privately to the Express server origin reachable from your phone, such as `http://<laptop-LAN-IP>:3000`.
-3. In another terminal run `npm run dev:mobile` and open the project on the device. If you use a Metro tunnel, the phone still needs a separate route to the API.
-4. Sign in with a provisioned account. For synthetic seed users and setup, see the [root README](../README.md).
+1. For an isolated rehearsal, start the API with the disposable database and a trusted HTTPS endpoint reachable from the device. See the [factory walkthrough](../docs/demo.md).
+2. Set `EXPO_PUBLIC_API_URL` to that HTTPS origin. Without an override, the app uses the deployed PolyOps API.
+3. From this directory, run `EXPO_NO_DOTENV=1 node ./node_modules/expo/bin/cli start --go --lan` and open the project in Expo Go. The phone needs a route to both Metro and the API.
+4. Sign in with a provisioned synthetic account. See the [root README](../README.md) for the demo seed and password variable names.
 
 ## Workflows
 

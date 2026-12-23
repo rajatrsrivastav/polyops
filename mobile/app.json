@@ -1,1 +1,37 @@
-{"expo":{"name":"PolyOps","slug":"packbay-staff","scheme":"packbay","version":"1.0.0","orientation":"portrait","userInterfaceStyle":"light","plugins":["expo-router"],"android":{"package":"com.packbay.staff"},"experiments":{"typedRoutes":true}}}
+{
+  "expo": {
+    "name": "PolyOps",
+    "slug": "packbay-staff",
+    "scheme": "polyops",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "plugins": [
+      "expo-router"
+    ],
+    "ios": {
+      "bundleIdentifier": "com.polyops.staff",
+      "infoPlist": {
+        "NSLocalNetworkUsageDescription": "Connect to your factory API when it runs on the local network."
+      }
+    },
+    "android": {
+      "softwareKeyboardLayoutMode": "resize",
+      "package": "com.packbay.staff"
+    },
+    "experiments": {
+      "typedRoutes": true
+    },
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "823fc1b4-36cd-4c09-84cb-d1e1b7739841"
+      }
+    },
+    "owner": "rajatrsrivastav"
+  }
+}

@@ -11,10 +11,11 @@
     "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --runInBand",
     "test:coverage": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --runInBand --coverage",
     "check": "npm run lint && npm run typecheck && npm test && npm run build",
-    "seed": "node --env-file-if-exists=../.env ./node_modules/tsx/dist/cli.mjs scripts/seed.ts",
+    "seed": "node --env-file-if-exists=../.env --require tsx/cjs scripts/seed.ts",
     "demo:reset-owner": "node --env-file-if-exists=../.env ./node_modules/tsx/dist/cli.mjs scripts/admin/resetDemoOwner.ts",
     "admin:create-shop": "tsx scripts/admin/createShop.ts",
-    "admin:delete-shop": "tsx scripts/admin/deleteShop.ts"
+    "admin:delete-shop": "tsx scripts/admin/deleteShop.ts",
+    "demo:seed": "node --require tsx/cjs scripts/seed.ts --quick --today --local-demo"
   },
   "dependencies": {
     "@google/genai": "^1.0.0",

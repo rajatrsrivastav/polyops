@@ -1,9 +1,10 @@
 import { useRef, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Keyboard, Pressable, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { randomUUID } from 'expo-crypto';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, type StaffOrder } from '../../../lib/api';
+import { ApiError } from '../../../lib/bearerFetch';
 import { Button, ErrorNotice, PageIntro, Screen, styles } from '../../../components/ui';
 import { Field, MaterialPicker } from '../../../features/admin/Controls';
 import { money, useMaterials, type Material } from '../../../features/admin/data';
@@ -35,14 +36,19 @@ export default function NewOrder() {
   const previous = useRef<{ fingerprint: string; key: string } | null>(null);
   const submitting = useRef(false);
   const mutation = useMutation({
-    mutationFn: ({ body, key }: { body: OrderInput; key: string }) =>
-      api<StaffOrder>('/orders', { method: 'POST', body, key }),
+    mutationFn: async ({ body, key }: { body: OrderInput; key: string }) => {
+      const order = await api<StaffOrder>('/orders', { method: 'POST', body, key });
+      if (typeof order?._id !== 'string' || !order._id || typeof order.code !== 'string' || !order.code)
+        throw new Error('The API did not return an order reference.');
+      return order;
+    },
     onSuccess: (order) => {
       void client.invalidateQueries({ queryKey: ['orders'] });
       void client.invalidateQueries({ queryKey: ['products'] });
       void client.invalidateQueries({ queryKey: ['movements'] });
       void client.invalidateQueries({ queryKey: ['dashboard'] });
-      router.replace({ pathname: '/orders/[id]', params: { id: order._id } });
+      client.setQueryData(['orders', order._id], order);
+      router.replace({ pathname: '/orders/[id]', params: { id: order._id, created: '1' } });
     },
     onSettled: () => { submitting.current = false; },
   });
@@ -65,9 +71,14 @@ export default function NewOrder() {
 
   function submit() {
     if (submitting.current) return;
-    if (!buyer.trim() || !/^[6-9]\d{9}$/.test(phone.trim()) || !lines.length ||
+    Keyboard.dismiss();
+    if (!/^[6-9]\d{9}$/.test(phone.trim())) {
+      setValidation(new Error('Buyer mobile number is required. Enter ten digits starting with 6–9.'));
+      return;
+    }
+    if (!buyer.trim() || !lines.length ||
       lines.some(({ quantity }) => !/^\d{1,3}$/.test(quantity) || Number(quantity) < 1)) {
-      setValidation(new Error('Enter a buyer name, a ten-digit Indian mobile number, and at least one material with 1–999 units.'));
+      setValidation(new Error('Enter a buyer name and at least one material with 1–999 units.'));
       return;
     }
     setValidation(null);
@@ -95,6 +106,10 @@ export default function NewOrder() {
   return (
     <Screen key="draft" footer={
       <>
+        <ErrorNotice error={validation ?? mutation.error} />
+        {!validation && mutation.error && (!(mutation.error instanceof ApiError) || mutation.error.status >= 500) && (
+          <Text style={styles.caption}>Check Buyer orders for this buyer before submitting again. The order may have been saved.</Text>
+        )}
         <View style={styles.row}>
           <Text style={styles.caption}>Estimated order value</Text>
           <Text style={styles.amount}>{money(subtotal)}</Text>
@@ -106,7 +121,7 @@ export default function NewOrder() {
       <View style={styles.card}>
         <Text accessibilityRole="header" style={styles.title}>Buyer details</Text>
         <Field label="Buyer or company name" value={buyer} onChangeText={setBuyer} maxLength={100} editable={!mutation.isPending} />
-        <Field label="Buyer mobile number" value={phone} onChangeText={setPhone} keyboardType="phone-pad" maxLength={10} editable={!mutation.isPending} />
+        <Field label="Buyer mobile number (required)" value={phone} onChangeText={setPhone} keyboardType="phone-pad" maxLength={10} editable={!mutation.isPending} />
         <Text style={styles.label}>Order source</Text>
         <View accessibilityRole="radiogroup" accessibilityLabel="Order source" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
           {(Object.keys(orderSources) as OrderSource[]).map((value) => (
@@ -139,7 +154,6 @@ export default function NewOrder() {
           }} />
         </View>
       ))}
-      <ErrorNotice error={validation ?? mutation.error} />
       <Button title="Add material" secondary disabled={mutation.isPending} onPress={() => { setValidation(null); setPicking(true); }} />
     </Screen>
   );

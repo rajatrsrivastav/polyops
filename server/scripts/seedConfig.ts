@@ -1,3 +1,4 @@
+import { istDay } from '../src/lib/time';
 import { z } from 'zod';
 
 function demoId(fallback: string) {
@@ -8,10 +9,10 @@ function demoId(fallback: string) {
 }
 const seedSchema = z.object({
   DATABASE_URL: z.string().regex(/^postgres(?:ql)?:\/\//).optional(),
-  DEMO_OWNER_UID: demoId('packbay-demo-owner'),
-  DEMO_STAFF_ONE_UID: demoId('packbay-demo-staff-one'),
-  DEMO_STAFF_TWO_UID: demoId('packbay-demo-staff-two'),
-  DEMO_SEED_END_DATE: z.iso.date().default('2026-11-19'),
+  DEMO_OWNER_UID: demoId('polyops-demo-owner'),
+  DEMO_STAFF_ONE_UID: demoId('polyops-demo-staff-one'),
+  DEMO_STAFF_TWO_UID: demoId('polyops-demo-staff-two'),
+  DEMO_SEED_END_DATE: z.iso.date().default(() => istDay()),
   DEMO_OWNER_PASSWORD: z.string().min(8).optional(),
   DEMO_STAFF_ONE_PASSWORD: z.string().min(8).optional(),
   DEMO_STAFF_TWO_PASSWORD: z.string().min(8).optional(),

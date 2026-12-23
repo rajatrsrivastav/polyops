@@ -1,6 +1,6 @@
 import { Text, TextInput, View, type TextInputProps } from 'react-native';
 import { Button, ErrorNotice, Loading, styles } from '../../components/ui';
-import { InventorySearch, MaterialRow, Pager } from '../../components/inventory';
+import { SearchBox, MaterialRow, Pager } from '../../components/inventory';
 import type { Material, useMaterials } from './data';
 
 export function Field({ label, ...props }: TextInputProps & { label: string }) {
@@ -22,11 +22,13 @@ export function MaterialPicker({ model, select, action, disabled, selected = [] 
   const { query, page, setPage } = model;
   return (
     <>
-      <InventorySearch value={model.search} change={model.setSearch} submit={model.submit} />
+      <SearchBox value={model.search} change={model.setSearch} submit={model.submit} clear={model.clearSearch} />
       {query.isPending && <Loading />}
       <ErrorNotice error={query.error} />
-      {query.error && <Button title="Retry" secondary onPress={() => void query.refetch()} />}
-      {query.data?.items.length === 0 && <Text style={styles.sub}>No matching materials.</Text>}
+      {query.error && <Button title="Retry materials" secondary onPress={() => void query.refetch()} />}
+      {!query.error && query.data?.total === 0 && (
+        <Text style={styles.sub}>{model.q ? 'No materials match your search. Try another grade or SKU.' : 'No active materials in the catalog.'}</Text>
+      )}
       {query.data?.items.map((material) => (
         <MaterialRow key={material._id} item={material} pricePaise={material.pricePaise}
           action={selected.includes(material._id) ? 'Already added' : action}

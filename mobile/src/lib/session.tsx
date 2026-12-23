@@ -1,29 +1,30 @@
+import { restoreSession, readStoredToken, LEGACY_KEY, TOKEN_KEY } from './restoreSession';
+import { apiOrigin } from './apiOrigin';
 import { bearerFetch } from './bearerFetch';
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { Alert } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { QueryClient } from '@tanstack/react-query';
-const TOKEN_KEY = 'packbay.bearer';
 type SessionUser = { id: string };
 const listeners = new Set<() => void>();
 let memoryToken: string | null = null;
 export const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 10000, retry: false }, mutations: { retry: false } },
 });
-export const configured = Boolean(process.env.EXPO_PUBLIC_API_URL);
+export const configured = Boolean(apiOrigin);
 function emit() {
   for (const listener of listeners) listener();
 }
 export function getAccessToken() {
   return memoryToken;
 }
-async function persist(token: string | null) {
-  if (token) await AsyncStorage.setItem(TOKEN_KEY, token);
-  else await AsyncStorage.removeItem(TOKEN_KEY);
+async function persist(token: string) {
+  await AsyncStorage.setItem(TOKEN_KEY, token);
   memoryToken = token;
   emit();
 }
 export async function signIn(email: string, password: string) {
-  const base = process.env.EXPO_PUBLIC_API_URL;
+  const base = apiOrigin;
   if (!base) throw new Error('The API address has not been configured');
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 20000);
@@ -60,9 +61,18 @@ export async function signIn(email: string, password: string) {
 }
 export async function signOut() {
   const token = memoryToken;
-  const base = process.env.EXPO_PUBLIC_API_URL;
-  await persist(null);
+  const base = apiOrigin;
+  memoryToken = null;
   queryClient.clear();
+  emit();
+  try {
+    await Promise.all([AsyncStorage.removeItem(LEGACY_KEY), AsyncStorage.removeItem(TOKEN_KEY)]);
+  } catch {
+    Alert.alert(
+      'Could not clear the saved session',
+      'This device may sign back in when reopened. Do not share it until you can sign out successfully.',
+    );
+  }
   if (!token || !base) return;
   await bearerFetch(`${base.replace(/\/$/, '')}/api/auth/sign-out`, {
     method: 'POST',
@@ -70,12 +80,13 @@ export async function signOut() {
     body: '{}',
   }).catch(() => undefined);
 }
-const Context = createContext<{ user: SessionUser | null; loading: boolean }>({
+type SessionState = { user: SessionUser | null; loading: boolean; restoreError?: Error | null };
+const Context = createContext<SessionState>({
   user: null,
   loading: true,
 });
 export function SessionProvider({ children }: { children: ReactNode }) {
-  const [value, setValue] = useState<{ user: SessionUser | null; loading: boolean }>({
+  const [value, setValue] = useState<SessionState>({
     user: null,
     loading: true,
   });
@@ -86,11 +97,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setValue({ user: memoryToken ? { id: 'signed-in' } : null, loading: false });
     };
     listeners.add(sync);
-    void AsyncStorage.getItem(TOKEN_KEY).then((token) => {
-      memoryToken = token;
+    void restoreSession(() => readStoredToken(AsyncStorage)).then(({ token, error }) => {
       if (!active) return;
+      memoryToken = token;
       queryClient.clear();
-      setValue({ user: token ? { id: 'signed-in' } : null, loading: false });
+      setValue({ user: token ? { id: 'signed-in' } : null, loading: false, restoreError: error });
     });
     return () => {
       active = false;

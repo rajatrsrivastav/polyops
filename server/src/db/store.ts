@@ -742,8 +742,11 @@ export const AiBrief = {
     const row = await one(
       db,
       `UPDATE ai_briefs
-       SET lease_id = $3, lease_expires_at = $4, source = $5::jsonb, updated_at = now()
-       WHERE shop_id = $1 AND week = $2 AND state = 'building' AND lease_expires_at < now()
+       SET state = 'building', lease_id = $3, lease_expires_at = $4, source = $5::jsonb, updated_at = now()
+       WHERE shop_id = $1 AND week = $2 AND (
+         (state = 'building' AND lease_expires_at < now()) OR
+         (state = 'ready' AND provider = 'template')
+       )
        RETURNING ${briefColumns}`,
       [shopId, week, leaseId, leaseExpiresAt, JSON.stringify(source)],
     );

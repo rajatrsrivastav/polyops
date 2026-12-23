@@ -93,7 +93,7 @@ export default function Materials() {
     );
   }
   return (
-    <Screen key="catalog" footer={<Button title="Add material" onPress={() => { mutation.reset(); load(null); setEditorOpen(true); }} />}>
+    <Screen key="catalog" refresh={model.query} footer={<Button title="Add material" onPress={() => { mutation.reset(); load(null); setEditorOpen(true); }} />}>
       <PageIntro title="Material catalog" description="Manage grades, SKUs, prices and low stock thresholds." />
       {message ? <Text accessibilityRole="alert" style={styles.chip}>{message}</Text> : null}
       <MaterialPicker model={model} action="Edit" select={(material) => {

@@ -106,7 +106,7 @@ export async function createOrder(actor: Actor, input: CreateOrderInput, key?: s
         {
           _id: orderId,
           shopId: actor.shopId,
-          code: `MC-${String(seq).padStart(4, '0')}`,
+          code: `PO-${String(seq).padStart(4, '0')}`,
           items,
           channel: input.channel,
           customerName: input.customerName,
@@ -131,7 +131,7 @@ export function publicOrder(order: OrderDoc, role: Actor['role']) {
   if (role === 'staff') {
     return {
       _id: order._id,
-      code: order.code,
+      code: order.code.replace(/^MC-/, 'PO-'),
       customerName: order.customerName,
       channel: order.channel,
       status: order.status,
@@ -148,7 +148,7 @@ export function publicOrder(order: OrderDoc, role: Actor['role']) {
   return {
     _id: order._id,
     shopId: order.shopId,
-    code: order.code,
+    code: order.code.replace(/^MC-/, 'PO-'),
     items: order.items,
     channel: order.channel,
     customerName: order.customerName,
@@ -182,7 +182,7 @@ function orderWhere(actor: Actor, input: OrderQuery) {
   if (input.q) {
     params.push(likeContains(input.q));
     where.push(
-      `(code ILIKE $${params.length} ESCAPE '\\' OR customer_name ILIKE $${params.length} ESCAPE '\\')`,
+      `(regexp_replace(code, '^MC-', 'PO-') ILIKE $${params.length} OR code ILIKE $${params.length} ESCAPE '\\' OR customer_name ILIKE $${params.length} ESCAPE '\\')`,
     );
   }
   return { where: where.join(' AND '), params };

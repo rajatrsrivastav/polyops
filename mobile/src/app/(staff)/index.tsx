@@ -1,13 +1,14 @@
-import { useState } from 'react';
+import { memo, useCallback, useRef, useState } from 'react';
 import { router, type Href } from 'expo-router';
 import {
-  FlatList, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView,
-  StyleSheet, Text, TextInput, View,
+  FlatList, KeyboardAvoidingView, Platform, Pressable, ScrollView,
+  StyleSheet, Text, View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { api, type FactoryProfile, type Page, type StaffOrder } from '../../lib/api';
 import { Button, ErrorNotice, Loading } from '../../components/ui';
+import { SearchBox } from '../../components/inventory';
 import { money } from '../../features/admin/data';
 import { DeskIcon, type DeskIconName } from '../../features/desk/DeskIcon';
 import { colors as c } from '../../components/theme';
@@ -24,7 +25,7 @@ const dispatch: Action = { label: 'Dispatch', icon: 'dispatch', href: '/dispatch
 const catalog: Action = { label: 'Catalog', icon: 'stock', href: '/admin/materials' };
 const reports: Action = { label: 'Reports', icon: 'report', href: '/admin/reports' };
 
-function OrderCard({ order, owner }: { order: StaffOrder; owner: boolean }) {
+const OrderCard = memo(function OrderCard({ order, owner }: { order: StaffOrder; owner: boolean }) {
   const state = orderStatus(order.status);
   const units = order.items.reduce((total, item) => total + item.qty, 0);
   const date = new Date(order.createdAt);
@@ -55,15 +56,20 @@ function OrderCard({ order, owner }: { order: StaffOrder; owner: boolean }) {
       </View>
     </Pressable>
   );
-}
+});
 
 export default function FactoryDesk() {
   const profile = useQuery({ queryKey: ['me'], queryFn: () => api<FactoryProfile>('/me') });
   const owner = profile.data?.role === 'owner';
+  const renderOrder = useCallback(({ item }: { item: StaffOrder }) => (
+    <OrderCard order={item} owner={owner} />
+  ), [owner]);
   const shortcuts = owner ? [create, receive, catalog, reports] : [receive, dispatch];
   const [search, setSearch] = useState('');
   const [term, setTerm] = useState('');
   const [status, setStatus] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
+  const manualRefresh = useRef(false);
   const filters = [
     { value: '', label: owner ? 'All orders' : 'Open today' },
     ...['pending', 'packed', 'shipped', ...(owner ? ['delivered', 'cancelled'] : [])].map((value) =>
@@ -81,23 +87,30 @@ export default function FactoryDesk() {
     getNextPageParam: (last) => last.page * last.limit < last.total ? last.page + 1 : undefined,
   });
   const rows = orders.data?.pages.flatMap((page) => page.items) ?? [];
-  const submitSearch = () => {
-    setTerm(search.trim());
-    Keyboard.dismiss();
-  };
+  async function refreshOrders() {
+    if (manualRefresh.current) return;
+    manualRefresh.current = true;
+    setRefreshing(true);
+    try {
+      await orders.refetch({ cancelRefetch: false });
+    } finally {
+      manualRefresh.current = false;
+      setRefreshing(false);
+    }
+  }
   return (
     <SafeAreaView style={s.safe} edges={['top', 'left', 'right']}>
-      <KeyboardAvoidingView style={s.body} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardAvoidingView style={s.body} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <FlatList
           style={s.body}
           contentContainerStyle={s.content}
           data={rows}
           keyExtractor={(order) => order._id}
-          renderItem={({ item }) => <OrderCard order={item} owner={owner} />}
+          renderItem={renderOrder}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
-          refreshing={orders.isRefetching}
-          onRefresh={() => { void orders.refetch(); }}
+          refreshing={refreshing}
+          onRefresh={() => { void refreshOrders(); }}
           ListHeaderComponent={(
             <View style={s.sections}>
               <View style={s.header}>
@@ -126,29 +139,10 @@ export default function FactoryDesk() {
               <View style={s.orderTools}>
                 <View style={s.sectionHeading}>
                   <Text accessibilityRole="header" style={s.sectionTitle}>{owner ? 'Buyer orders' : 'Today’s dispatch'}</Text>
-                  {orders.data && <Text accessibilityLabel={`${orders.data.pages[0]?.total} matching orders`} style={s.resultCount}>{orders.data.pages[0]?.total}</Text>}
+                  {orders.data && <Text accessibilityLiveRegion="polite" accessibilityLabel={`${orders.data.pages[0]?.total} matching orders`} style={s.resultCount}>{orders.data.pages[0]?.total}</Text>}
                 </View>
-                <View style={s.search}>
-                  <Pressable accessibilityRole="button" accessibilityLabel="Search orders" style={s.searchIcon} onPress={submitSearch}>
-                    <DeskIcon name="search" color={c.accent} size={21} />
-                  </Pressable>
-                  <TextInput
-                    accessibilityLabel="Search by buyer or order number"
-                    placeholder="Buyer or order number"
-                    placeholderTextColor={c.muted}
-                    style={s.searchInput}
-                    value={search}
-                    onChangeText={setSearch}
-                    onSubmitEditing={submitSearch}
-                    returnKeyType="search"
-                    maxLength={100}
-                  />
-                  {search.length > 0 && (
-                    <Pressable accessibilityRole="button" accessibilityLabel="Clear search" style={s.searchIcon} onPress={() => { setSearch(''); setTerm(''); }}>
-                      <DeskIcon name="close" color={c.muted} size={19} />
-                    </Pressable>
-                  )}
-                </View>
+                <SearchBox kind="orders" value={search} change={setSearch} submit={() => setTerm(search.trim())}
+                  clear={() => { setSearch(''); setTerm(''); }} />
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={s.filters}>
                   {filters.map((filter) => (
                     <Pressable key={filter.label} accessibilityRole="button" accessibilityState={{ selected: filter.value === status }} style={[s.filter, filter.value === status && s.filterActive]} onPress={() => setStatus(filter.value)}>
@@ -164,7 +158,8 @@ export default function FactoryDesk() {
           ListEmptyComponent={orders.isPending ? <Loading /> : orders.error ? undefined : (
             <View style={s.empty}>
               <Text style={s.sectionTitle}>No orders found</Text>
-              <Text style={s.caption}>{term || status ? 'Try another buyer or change the status filter.' : 'New buyer orders will appear here.'}</Text>
+              <Text style={s.caption}>{term || status ? 'Clear search or choose another status.'
+                : owner ? 'New buyer orders will appear here.' : 'No orders to pack or dispatch today (IST).'}</Text>
             </View>
           )}
           ListFooterComponent={orders.hasNextPage ? (
@@ -193,16 +188,13 @@ const s = StyleSheet.create({
   shortcuts: { paddingBottom: 17, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.line },
   sectionTitle: { color: c.ink, fontSize: 23, fontWeight: '700', letterSpacing: -0.75 },
   sectionHeading: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
-  resultCount: { color: c.muted, fontSize: 15, fontVariant: ['tabular-nums'] },
+  resultCount: { color: c.muted, fontSize: 16, fontWeight: '600', fontVariant: ['tabular-nums'] },
   shortcutRow: { flexDirection: 'row', gap: 8 },
   shortcut: { flex: 1, minHeight: 60, gap: 5, alignItems: 'center', justifyContent: 'center' },
   actionIcon: { width: 44, height: 38, borderRadius: 12, backgroundColor: c.wash, justifyContent: 'center', alignItems: 'center' },
   primaryIcon: { backgroundColor: c.highlight },
   shortcutLabel: { color: c.ink, fontSize: 12, textAlign: 'center', fontWeight: '600' },
   orderTools: { gap: 8 },
-  search: { flexDirection: 'row', alignItems: 'center', minHeight: 44, backgroundColor: c.wash, borderRadius: 13 },
-  searchIcon: { width: 44, minHeight: 44, justifyContent: 'center', alignItems: 'center' },
-  searchInput: { flex: 1, minHeight: 44, fontSize: 16, color: c.ink, paddingRight: 10 },
   filters: { gap: 6 },
   filter: { paddingHorizontal: 13, minHeight: 44, justifyContent: 'center', borderRadius: 22 },
   filterActive: { backgroundColor: c.deep },
@@ -211,11 +203,11 @@ const s = StyleSheet.create({
   order: { borderBottomColor: c.line, borderBottomWidth: StyleSheet.hairlineWidth, paddingHorizontal: 2, paddingVertical: 14, gap: 8 },
   orderIdentity: { flex: 1, gap: 3 },
   orderName: { color: c.ink, fontSize: 17, fontWeight: '600' },
-  caption: { color: c.muted, fontSize: 13, lineHeight: 18 },
+  caption: { color: c.muted, fontSize: 15, lineHeight: 21 },
   status: { maxWidth: '42%', borderRadius: 12, paddingVertical: 3, paddingHorizontal: 9 },
   statusText: { fontSize: 12, fontWeight: '700' },
   orderFooter: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   amount: { color: c.ink, fontSize: 16, fontWeight: '600', fontVariant: ['tabular-nums'] },
-  empty: { borderWidth: 1, borderColor: c.line, borderRadius: 4, padding: 15, backgroundColor: c.surface, gap: 4 },
+  empty: { borderWidth: 1, borderColor: c.line, borderRadius: 16, padding: 15, backgroundColor: c.surface, gap: 4 },
   pressed: { opacity: 0.65 },
 });

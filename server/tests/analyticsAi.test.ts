@@ -1,3 +1,4 @@
+import pino from 'pino';
 import { z } from 'zod';
 import { GoogleGenAI } from '@google/genai';
 import request from 'supertest';
@@ -5,7 +6,7 @@ import { createApp } from '../src/app';
 import { AiBrief, Order, Product, Shop, User } from '../src/models';
 import { newId } from '../src/db/rows';
 import { dashboard } from '../src/services/dashboard';
-import { briefSchema, numbersGrounded } from '../src/services/ai';
+import { briefSchema, numbersGrounded, weeklyBrief } from '../src/services/ai';
 import { dayStart, nextDay, istDay, weekKey } from '../src/lib/time';
 import { verifyBearerToken } from '../src/lib/session';
 jest.mock('../src/lib/session', () => ({ verifyBearerToken: jest.fn() }));
@@ -22,7 +23,7 @@ const app = createApp({
   rateLimitMax: 10000,
 });
 async function fixture() {
-  const shop = await Shop.create({ name: 'PolyOps Demo Works', slug: 'millet-co', isDemo: true });
+  const shop = await Shop.create({ name: 'PolyOps Demo Works', slug: 'polyops-demo', isDemo: true });
   const owner = await User.create({
     authUserId: 'owner',
     shopId: shop._id,
@@ -228,4 +229,82 @@ describe('Weekly brief grounding and cache', () => {
     expect(numbersGrounded({ ...valid, headline: 'nine hundred orders' }, source)).toBe(false);
     expect(numbersGrounded({ ...valid, headline: '4%' }, source)).toBe(false);
   });
+});
+
+test('AC42: no key yields a timestamped template that can be upgraded and then cached', async () => {
+  await fixture();
+  const configured = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  const prepare = () => request(app).post('/api/ai/weekly-brief').set('Authorization', 'Bearer owner').send({});
+  const first = await prepare();
+  expect(first.body.provider).toBe('template');
+  expect(Date.parse(first.body.generatedAt)).toBeGreaterThan(0);
+  expect(generateContent).not.toHaveBeenCalled();
+  if (configured) process.env.GEMINI_API_KEY = configured;
+  generateContent.mockResolvedValue({ text: JSON.stringify({
+    headline: 'Factory review', bullets: ['Review stock.', 'Check orders.', 'Prepare dispatch.'], risks: [],
+  }) });
+  const next = await prepare();
+  expect(next.body).toMatchObject({ provider: 'gemini', cached: false });
+  expect((await prepare()).body).toMatchObject({ cached: true, generatedAt: next.body.generatedAt });
+  expect(generateContent).toHaveBeenCalledTimes(1);
+  expect(await AiBrief.count()).toBe(1);
+});
+
+test('AC50: the same weekly brief recovers after missing configuration, timeout and malformed output', async () => {
+  const actor = await fixture();
+  const logger = pino({ level: 'silent' });
+  const prepare = () => weeklyBrief(actor, logger);
+  const mockKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  const first = await prepare();
+  expect(first.provider).toBe('template');
+  expect(Date.parse(first.generatedAt)).toBeGreaterThan(0);
+  expect(generateContent).not.toHaveBeenCalled();
+  if (mockKey) process.env.GEMINI_API_KEY = mockKey;
+  generateContent.mockRejectedValueOnce(new Error('Timeout'))
+    .mockResolvedValueOnce({ text: '{' })
+    .mockResolvedValueOnce({ text: JSON.stringify({
+      headline: 'Factory review', bullets: ['Review stock.', 'Check orders.', 'Prepare dispatch.'], risks: [],
+    }) });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const fallback = await prepare();
+    expect(fallback.provider).toBe('template');
+    expect(fallback.bullets.length).toBeGreaterThan(0);
+  }
+  const recovered = await prepare();
+  expect(recovered).toMatchObject({ provider: 'gemini', cached: false });
+  expect(await prepare()).toMatchObject({ cached: true, generatedAt: recovered.generatedAt });
+  expect(generateContent).toHaveBeenCalledTimes(3);
+  expect(await AiBrief.count()).toBe(1);
+});
+
+test('AC52: a saved template is a snapshot and refresh uses current rolling reports totals', async () => {
+  const actor = await fixture();
+  const logger = pino({ level: 'silent' });
+  delete process.env.GEMINI_API_KEY;
+  const first = await weeklyBrief(actor, logger);
+  expect(first.source).toMatchObject({ orderCount: 0, units: 0, revenuePaise: 0 });
+
+  const base = {
+    shopId: actor.shopId,
+    items: [{ productId: newId(), name: 'Demo grade', sku: 'DEMO', qty: 8, unitPricePaise: 13500 }],
+    subtotalPaise: 108000,
+    channel: 'other' as const,
+    customerName: 'Synthetic buyer',
+    customerPhone: '9999999999',
+    createdAt: dayStart(istDay()),
+  };
+  await Order.createMany([
+    { ...base, code: 'PO-0001', status: 'packed' },
+    { ...base, code: 'PO-0002', status: 'shipped' },
+  ]);
+
+  const report = await dashboard(actor, '7d');
+  expect(report.summary).toMatchObject({ orderCount: 2, units: 16, revenuePaise: 216000 });
+  expect((await AiBrief.findByWeek(actor.shopId, first.week))?.source).toEqual(first.source);
+  const refreshed = await weeklyBrief(actor, logger);
+  expect(refreshed.provider).toBe('template');
+  expect(refreshed.source).toMatchObject({ orderCount: 2, units: 16, revenuePaise: 216000 });
+  expect(generateContent).not.toHaveBeenCalled();
 });

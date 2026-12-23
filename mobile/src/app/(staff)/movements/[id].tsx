@@ -22,7 +22,7 @@ export default function Movements() {
   });
 
   return (
-    <Screen>
+    <Screen refresh={query}>
       <PageIntro title={name || 'Stock movements'} description="Stock ledger" />
       {query.isPending && <Loading />}
       <ErrorNotice error={query.error} />

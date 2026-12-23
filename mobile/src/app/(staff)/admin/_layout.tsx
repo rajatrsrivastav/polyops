@@ -2,10 +2,17 @@ import { Redirect, Stack, router } from 'expo-router';
 import { Pressable, Text } from 'react-native';
 import { useQuery } from '@tanstack/react-query';
 import { api, type FactoryProfile } from '../../../lib/api';
-import { colors } from '../../../components/ui';
+import { Button, colors, ErrorNotice, Loading, Screen } from '../../../components/ui';
 
 export default function AdminLayout() {
   const profile = useQuery({ queryKey: ['me'], queryFn: () => api<FactoryProfile>('/me') });
+  if (profile.isPending) return <Screen top><Loading /></Screen>;
+  if (profile.error) return (
+    <Screen top>
+      <ErrorNotice error={profile.error} />
+      <Button title="Retry" onPress={() => void profile.refetch()} />
+    </Screen>
+  );
   if (profile.data?.role !== 'owner') return <Redirect href="/(staff)" />;
 
   return (

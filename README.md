@@ -1,10 +1,10 @@
 # PolyOps
 
-PolyOps helps a plastics supplier answer a question before accepting an order: how many units of this grade are still available to promise? Receiving a delivery adds stock, accepting a buyer order reserves it, and cancellation returns it. The owner taking orders and the staff packing them see the same ledger on their phones.
+PolyOps helps a factory team answer a question before accepting an order: how many units of this grade are still available to promise? Receiving a delivery adds stock, accepting a buyer order reserves it, and cancellation returns it. The owner taking orders and the staff packing them see the same ledger on their phones.
 
 For example, receiving ten units and reserving three leaves seven available for the next buyer. The movement history explains how that balance changed.
 
-Demo factory: **PolyOps Demo Works**.
+Demo factory: **Sahyadri Polymer Works · Pune**.
 
 ## Stack
 
@@ -79,7 +79,7 @@ Copy `.env.example` to `.env` and fill in the required values:
 | `BETTER_AUTH_SECRET` | ✅ | Generate: `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"` |
 | `BETTER_AUTH_URL` | ✅ | `http://localhost:3000` |
 | `CORS_ORIGINS` | ✅ | `http://localhost:5173` (comma-separated exact origins, no trailing slash) |
-| `EXPO_PUBLIC_API_URL` | ✅ (mobile) | `http://<laptop-LAN-IP>:3000` |
+| `EXPO_PUBLIC_API_URL` | Optional override | `https://polyops-api.rajatsrivastav.dev` |
 | `GEMINI_API_KEY` | Optional | Your Gemini API key (without it, the weekly brief uses a template fallback) |
 | `GEMINI_MODEL` | Optional | e.g. `gemini-2.0-flash` |
 | `SENTRY_DSN` | Optional | Sentry project DSN |
@@ -95,13 +95,23 @@ The schema is applied automatically on server startup (`ensureSchema`). No manua
 
 ### 4. Seed demo data
 
-Set `DEMO_OWNER_PASSWORD`, `DEMO_STAFF_ONE_PASSWORD`, and `DEMO_STAFF_TWO_PASSWORD` privately to passwords of at least eight characters, then:
+Use a fresh, disposable local Postgres database named `polyops_demo`. Point the API and seed at the same database. The quick command requires a loopback host, a URL without query parameters, and a database with no other tenants. Do not use a forwarded production port. Set these password variables privately to at least eight characters each.
+
+| Demo login | Password variable |
+|---|---|
+| owner@polyops.example | `DEMO_OWNER_PASSWORD` |
+| packer-one@polyops.example | `DEMO_STAFF_ONE_PASSWORD` |
+| packer-two@polyops.example | `DEMO_STAFF_TWO_PASSWORD` |
 
 ```sh
-npm run seed
+npm run demo:seed
 ```
 
-The seed creates synthetic plastics grades and buyer orders for PolyOps Demo Works. Sign in as `owner@millet.example` to open the admin tools. Staff accounts are `packer-one@millet.example` and `packer-two@millet.example`. `DEMO_SEED_END_DATE` changes the anchor date. Seeding is destructive to demo data only; it never modifies non-demo shops.
+This creates eight materials and fourteen synthetic orders ending today in Kolkata, including a pending and a packed order. The full `npm run seed` uses 60 days and accepts a `DEMO_SEED_END_DATE` override.
+
+**Destructive replacement** requires `npm run demo:seed -- --replace-demo`. It erases the existing `polyops-demo` shop’s demo memberships, seeded sessions, catalog, orders, movements, counter and briefs. Only use this on disposable data. A failed seed can leave an incomplete fixture.
+
+For an older demo, preserve the database and review `server/scripts/migrations/002DemoBrand.ts` before planning a migration. It changes only the guarded legacy demo slug and matching demo email addresses in a transaction. It requires explicit `CONFIRM_DEMO_MIGRATION=polyops-demo`, keeps existing identity IDs and does not run on startup. Preserve the original demo UID overrides if you later choose to rebuild that fixture. Use the previous accounts until the migration is applied.
 
 ### 5. Start development servers
 
@@ -117,10 +127,11 @@ npm run dev:mobile
 
 ## PolyOps on a phone
 
-Set `EXPO_PUBLIC_API_URL` to your laptop's LAN IP and port (not `localhost`). Phone and laptop must share a network; allow the API port on your firewall.
+The app defaults to `https://polyops-api.rajatsrivastav.dev`. Before an authorized hosted walkthrough, check both health and database readiness. Use a trusted HTTPS origin for an isolated local API rehearsal. A phone connecting to Metro on the LAN should use the Mac’s LAN address. Local seed data stays in the local database. [Factory walkthrough](docs/demo.md)
 
 ```sh
-npm run dev:mobile
+cd mobile
+EXPO_NO_DOTENV=1 node ./node_modules/expo/bin/cli start --go --lan
 ```
 
 Scan the QR code with the Expo Go app (SDK 58 compatible build).
@@ -129,7 +140,7 @@ Scan the QR code with the Expo Go app (SDK 58 compatible build).
 
 The installable Android deliverable is a signed APK. The preview profile in `mobile/eas.json` requests this format. The installed app includes its JavaScript bundle. Reviewers can open it without Expo Go, Metro or the developer's laptop when the API is hosted independently.
 
-1. Deploy the Express API with the server Dockerfile to an HTTPS host such as Render or Railway. Configure Postgres and Better Auth privately on the host. Set `BETTER_AUTH_URL` to the public API origin. Verify both `/health` and `/ready` from outside the development network.
+1. Verify the existing EC2 API over HTTPS using both `/health` and `/ready`. Use the verified API origin in the preview build. [EC2 deployment guide](deploy/ec2/README.md)
 2. Set `EXPO_PUBLIC_API_URL` to that same origin in the EAS **preview** environment before building. This public address is compiled into the APK. The database URL, auth secret and demo passwords belong outside the mobile build.
 3. From `mobile/`, use an authenticated Expo account with access to the linked project and run `npx eas-cli build --platform android --profile preview`. Download the finished APK. Use the APK for the executable upload and the shareable build URL for the build-link field. Verify the link from a signed-out browser.
 4. Install the downloaded APK on Android and use mobile data to run the [factory walkthrough](docs/demo.md). Give reviewers access to the synthetic demo factory and share sign-in credentials privately. Keep the API and database available throughout evaluation.
@@ -178,7 +189,7 @@ npm run admin:delete-shop     # remove a shop
 
 ## Deployment
 
-- **API**: Build `server/Dockerfile`, deploy to Railway or Render. Set all required env vars. `TRUST_PROXY_HOPS` must match your proxy chain.
+- **API**: GitHub Actions builds the server Docker image and releases it to EC2 through Systems Manager. Cloudflare Tunnel serves the HTTPS origin. [Deployment guide](deploy/ec2/README.md)
 - **Mobile**: Build with EAS (`npx eas-cli@latest build --platform android --profile preview`).
 - **Postgres**: Use Neon (or any managed Postgres). Production requires the indexes from `server/scripts/migrations/`.
 
